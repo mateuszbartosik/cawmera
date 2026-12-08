@@ -20,7 +20,7 @@ import { readBackdrop } from './backdrop'
 import { countDown } from './countdown'
 import { toastExportFailed, toastSaved } from './save-toast'
 import { evenSize } from './size'
-import { DEFAULT_HOUSE_STYLE, houseStyleImported, loadHouseStyle, serializeHouseStyle } from './house-style'
+import { DEFAULT_HOUSE_STYLE, houseStyleFromJson, houseStyleImported, serializeHouseStyle } from './house-style'
 import { shuffledLook } from './shuffle'
 import {
   activeShotName,
@@ -698,15 +698,13 @@ export function importHouseStyle() {
 
 /** A house style shared as a JSON file (Import style, or dropped onto the window). */
 export async function importHouseStyleFile(file: File) {
-  try {
-    const raw: unknown = JSON.parse(await file.text())
-    if (!raw || typeof raw !== 'object' || !('plateFrom' in raw || 'glow' in raw)) throw new Error('not a house style')
-    const style = loadHouseStyle(raw)
-    store.set({ style })
-    toast.success(houseStyleImported(style))
-  } catch {
+  const style = houseStyleFromJson(await file.text().catch(() => ''))
+  if (!style) {
     toast.error(`${file.name} is not a house style`)
+    return
   }
+  store.set({ style })
+  toast.success(houseStyleImported(style))
 }
 
 export function resetHouseStyle() {

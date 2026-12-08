@@ -111,3 +111,14 @@ export function sanitizeHouseStyle(input: unknown): HouseStyle {
     backgroundImage
   }
 }
+
+export function houseStyleFromJson(text: string): HouseStyle | null {
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (!raw || typeof raw !== 'object' || !('plateFrom' in raw || 'glow' in raw)) return null
+  return loadHouseStyle(raw)
+}
