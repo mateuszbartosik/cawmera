@@ -39,6 +39,12 @@ export async function localFile(path: unknown, extension: string): Promise<strin
   return entry?.info.isFile() ? entry.path : null
 }
 
+/** A path from the renderer to put a file in: a local folder. */
+export async function localFolder(path: unknown): Promise<string | null> {
+  const entry = await localEntry(path)
+  return entry?.info.isDirectory() ? entry.path : null
+}
+
 /** A path from the renderer to show in its folder: a local file or folder. */
 export async function revealablePath(path: unknown): Promise<string | null> {
   return (await localEntry(path))?.path ?? null

@@ -1,3 +1,5 @@
+import type { ImageFormat } from './types'
+
 export type ContentBlock = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
 
 export interface ToolResult {
@@ -22,3 +24,8 @@ export interface ToolDefinition {
 }
 
 export type Outcome<T> = { ok: true; value: T } | { ok: false; message: string }
+
+export type OutputTarget =
+  | { kind: 'given'; path: string; role: 'output' | 'original' }
+  | { kind: 'beside-image'; image: string; format: ImageFormat }
+  | { kind: 'pictures'; stem: string; format: ImageFormat }
