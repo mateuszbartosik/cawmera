@@ -45,6 +45,12 @@ describe('runTool', () => {
     expect(frameImage).not.toHaveBeenCalled()
   })
 
+  it('refuses a "__proto__" key as an unknown input, like any other', async () => {
+    const args = JSON.parse('{"image":"C:\\\\a.png","__proto__":{"zoom":2}}')
+    expect(await runTool('frame_image', args, host)).toEqual(toolError(expect.stringMatching(/^Unknown input: __proto__\./)))
+    expect(frameImage).not.toHaveBeenCalled()
+  })
+
   it('frames the checked request and returns what frameImage gives', async () => {
     const framed: ToolResult = { content: [{ type: 'text', text: 'Wrote C:\\a-framed.webp' }] }
     vi.mocked(frameImage).mockResolvedValueOnce(framed)

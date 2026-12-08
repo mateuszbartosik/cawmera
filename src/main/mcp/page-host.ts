@@ -70,7 +70,7 @@ export function openMcpPage(): Promise<McpPageHost> {
     onGone: (listener) => void goneListeners.push(listener),
     listTools: () => runInPage<ToolDefinition[]>('window.mcpPage.listTools()'),
     callTool: (name, args) =>
-      runInPage<ToolResult>('window.mcpPage.callTool(' + JSON.stringify(name) + ', ' + JSON.stringify(args) + ')', true),
+      runInPage<ToolResult>('window.mcpPage.callTool(' + JSON.stringify(name) + ', JSON.parse(' + JSON.stringify(JSON.stringify(args)) + '))', true),
     cancelRunningCall: () => {
       if (goneReason === null) webContents.send('mcp:cancel')
     }
