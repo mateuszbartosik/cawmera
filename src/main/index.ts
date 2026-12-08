@@ -19,12 +19,14 @@ import type { CaptureSource, CountdownRequest, DiscardAnswer, DiscardPurpose, Im
 import { nativeMenuTemplate } from './app-menu'
 import { registerDrafts } from './drafts'
 import { registerMediaProtocol, registerMediaScheme } from './media-protocol'
-import { connectDirectly, disableProxyResolution } from './no-network'
+import { isMcpMode } from './mcp/launch'
+import { startMcpMode } from './mcp/mode'
+import { disableProxyResolution, keepSessionOffline } from './no-network'
 import { cancelWarmTake, recordingVideoFile, registerRecording, stopLiveTake } from './recording'
 import { imagesToSave, revealablePath } from './renderer-paths'
 
-registerMediaScheme()
 disableProxyResolution(app.commandLine)
+app.on('session-created', keepSessionOffline)
 
 let win: BrowserWindow | null = null
 /** Set once the renderer agreed to close (no unsaved shots, or the user saved them in a draft or chose to discard them). */
@@ -467,39 +469,36 @@ function createWindow() {
   else void win.loadFile(join(__dirname, '../renderer/index.html'))
 }
 
-if (!app.requestSingleInstanceLock()) {
-  app.quit()
-} else {
-  app.on('second-instance', () => {
-    if (!win) return
-    if (win.isMinimized()) win.restore()
-    win.focus()
-  })
-
-  // No spellchecking anywhere, so Chromium never fetches a dictionary from Google's CDN: Cawmera
-  // makes no network requests at all. Done as each session is created, before any download starts.
-  // The same goes for proxies: Cawmera never makes a request, so it never looks for a proxy (WPAD, DNS).
-  app.on('session-created', (created) => {
-    void connectDirectly(created)
-    created.setSpellCheckerEnabled(false)
-    created.setSpellCheckerLanguages([])
-  })
-
-  app.whenReady().then(() => {
-    nativeTheme.themeSource = 'dark'
-    buildMenu()
-    registerIpc()
-    registerDisplayMedia()
-    registerRecording(() => win)
-    holdCloseWhileDraftIsWritten = registerDrafts(() => win)
-    registerMediaProtocol(recordingVideoFile)
-    createWindow()
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+function startApp(): void {
+  registerMediaScheme()
+  if (!app.requestSingleInstanceLock()) {
+    app.quit()
+  } else {
+    app.on('second-instance', () => {
+      if (!win) return
+      if (win.isMinimized()) win.restore()
+      win.focus()
     })
-  })
 
-  app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') app.quit()
-  })
+    app.whenReady().then(() => {
+      nativeTheme.themeSource = 'dark'
+      buildMenu()
+      registerIpc()
+      registerDisplayMedia()
+      registerRecording(() => win)
+      holdCloseWhileDraftIsWritten = registerDrafts(() => win)
+      registerMediaProtocol(recordingVideoFile)
+      createWindow()
+      app.on('activate', () => {
+        if (BrowserWindow.getAllWindows().length === 0) createWindow()
+      })
+    })
+
+    app.on('window-all-closed', () => {
+      if (process.platform !== 'darwin') app.quit()
+    })
+  }
 }
+
+if (isMcpMode(process.argv)) startMcpMode()
+else startApp()
