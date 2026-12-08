@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { crc32, deflateSync } from 'node:zlib'
 import electron from 'electron'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -158,7 +159,132 @@ async function stdioStage(scratch) {
   }
 }
 
-const STAGE_RUNNERS = { stdio: stdioStage }
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+const FIXTURE_STRIPES = [
+  [58, 123, 213],
+  [242, 169, 59]
+]
+const TOOL_NAMES = ['list_capture_sources', 'capture_screenshot', 'frame_image']
+const PREVIEW_MAX_WIDTH = 800
+
+function pngChunk(type, data) {
+  const typeAndData = Buffer.concat([Buffer.from(type, 'latin1'), data])
+  const length = Buffer.alloc(4)
+  length.writeUInt32BE(data.length)
+  const crc = Buffer.alloc(4)
+  crc.writeUInt32BE(crc32(typeAndData))
+  return Buffer.concat([length, typeAndData, crc])
+}
+
+function stripedPng(width, height, stripes) {
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width, 0)
+  header.writeUInt32BE(height, 4)
+  header.set([8, 2, 0, 0, 0], 8)
+  const rowLength = 1 + width * 3
+  const rows = Buffer.alloc(rowLength * height)
+  for (let y = 0; y < height; y++) {
+    const colour = stripes[Math.floor((y * stripes.length) / height)]
+    for (let x = 0; x < width; x++) rows.set(colour, y * rowLength + 1 + x * 3)
+  }
+  return Buffer.concat([PNG_SIGNATURE, pngChunk('IHDR', header), pngChunk('IDAT', deflateSync(rows)), pngChunk('IEND', Buffer.alloc(0))])
+}
+
+const isWebp = (bytes) => bytes.length >= 12 && bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP'
+
+function pngSize(bytes) {
+  if (bytes.length < 24 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE) || bytes.toString('latin1', 12, 16) !== 'IHDR') return null
+  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
+}
+
+function jpegSize(bytes) {
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return null
+  let at = 2
+  while (at + 9 <= bytes.length && bytes[at] === 0xff) {
+    const marker = bytes[at + 1]
+    if (marker === 0xc0 || marker === 0xc2) return { width: bytes.readUInt16BE(at + 7), height: bytes.readUInt16BE(at + 5) }
+    at += 2 + bytes.readUInt16BE(at + 2)
+  }
+  return null
+}
+
+const textOf = (answer) => answer.result?.content?.find((block) => block.type === 'text')?.text ?? JSON.stringify(answer.error ?? answer)
+const succeeded = (answer) => answer.result !== undefined && answer.result.isError !== true
+const refused = (answer, pattern) => answer.result?.isError === true && pattern.test(textOf(answer))
+
+async function frameStage(scratch) {
+  const fixture = join(scratch, 'fixture.png')
+  await writeFile(fixture, stripedPng(1200, 800, FIXTURE_STRIPES))
+
+  const server = startServer(scratch)
+  const frame = (args) => server.request('tools/call', { name: 'frame_image', arguments: args }, 30000)
+  try {
+    await server.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'cawmera-check', version: '0' } })
+    server.send({ jsonrpc: '2.0', method: 'notifications/initialized' })
+
+    const listed = await server.request('tools/list', {})
+    const names = listed.result?.tools?.map((tool) => tool.name)
+    report(JSON.stringify(names) === JSON.stringify(TOOL_NAMES), `tools/list names exactly ${TOOL_NAMES.join(', ')}`, JSON.stringify(names ?? listed))
+
+    const framedPath = join(scratch, 'fixture-framed.webp')
+    const first = await frame({ image: fixture })
+    const framed = await readFile(framedPath).catch(() => null)
+    report(succeeded(first) && framed !== null && isWebp(framed), 'frame_image { image } writes fixture-framed.webp, a WebP file', textOf(first))
+    report(textOf(first).includes(framedPath), 'its text names that path', textOf(first))
+    const preview = first.result?.content?.[1]
+    const previewSize = preview?.type === 'image' ? jpegSize(Buffer.from(preview.data, 'base64')) : null
+    report(
+      preview?.mimeType === 'image/jpeg' && previewSize !== null && previewSize.width <= PREVIEW_MAX_WIDTH,
+      `its second block is a JPEG no wider than ${PREVIEW_MAX_WIDTH} px`,
+      JSON.stringify(previewSize ?? preview?.mimeType ?? null)
+    )
+
+    const second = await frame({ image: fixture })
+    const secondPath = join(scratch, 'fixture-framed-2.webp')
+    report(succeeded(second) && existsSync(secondPath) && textOf(second).includes(secondPath), 'the same call again writes fixture-framed-2.webp', textOf(second))
+
+    const og = join(scratch, 'og.png')
+    const ogAnswer = await frame({ image: fixture, output: og, size: 'Article (OG)' })
+    const ogBytes = await readFile(og).catch(() => null)
+    const ogSize = ogBytes && pngSize(ogBytes)
+    report(
+      succeeded(ogAnswer) && ogSize?.width === 1200 && ogSize?.height === 630,
+      'output og.png with size Article (OG) writes a PNG whose IHDR says 1200 × 630',
+      JSON.stringify(ogSize ?? textOf(ogAnswer))
+    )
+
+    const again = await frame({ image: fixture, output: og, size: 'Article (OG)' })
+    const ogAfter = await readFile(og).catch(() => null)
+    report(
+      refused(again, /already exists/) && ogBytes !== null && ogAfter !== null && ogAfter.equals(ogBytes),
+      'the same output again is an error saying it already exists, and og.png is unchanged',
+      textOf(again)
+    )
+
+    const relative = await frame({ image: fixture, output: 'og-relative.png' })
+    const missing = await frame({ image: join(scratch, 'missing.png') })
+    report(
+      refused(relative, /absolute/) && refused(missing, /no image at/),
+      'a relative output is refused as not absolute, and a missing image as no image at its path',
+      JSON.stringify([textOf(relative), textOf(missing)])
+    )
+
+    const style = join(scratch, 'red-glow.json')
+    await writeFile(style, JSON.stringify({ glow: '#FF0000' }))
+    const styledPath = join(scratch, 'styled.webp')
+    const styled = await frame({ image: fixture, style, output: styledPath })
+    report(succeeded(styled) && existsSync(styledPath), 'a style file {"glow":"#FF0000"} frames without error', textOf(styled))
+
+    server.closeStdin()
+    await withTimeout(server.exited, 10000, 'exit after stdin closed')
+  } catch (failure) {
+    report(false, 'frame stage ran to the end', `${failure.message}; stderr: ${server.stderr()}`)
+  } finally {
+    server.kill()
+  }
+}
+
+const STAGE_RUNNERS = { stdio: stdioStage, frame: frameStage }
 
 const scratch = await mkdtemp(join(tmpdir(), 'cawmera-mcp-check-'))
 for (const name of stagesToRun) {

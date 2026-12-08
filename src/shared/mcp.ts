@@ -29,3 +29,16 @@ export type OutputTarget =
   | { kind: 'given'; path: string; role: 'output' | 'original' }
   | { kind: 'beside-image'; image: string; format: ImageFormat }
   | { kind: 'pictures'; stem: string; format: ImageFormat }
+
+export interface McpHost {
+  readImage(path: string): Promise<Outcome<Uint8Array>>
+  readStyle(path: string): Promise<Outcome<string>>
+  resolveOutputs(targets: OutputTarget[]): Promise<Outcome<string[]>>
+  writeImage(target: OutputTarget, bytes: Uint8Array): Promise<Outcome<string>>
+  mainDisplayScaling(): Promise<number>
+}
+
+export interface McpPage {
+  listTools(): ToolDefinition[]
+  callTool(name: string, args: Record<string, unknown>): Promise<ToolResult>
+}

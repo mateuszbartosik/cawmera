@@ -39,7 +39,8 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: resolve(__dirname, 'src/preload/index.ts'),
-          overlay: resolve(__dirname, 'src/preload/overlay.ts')
+          overlay: resolve(__dirname, 'src/preload/overlay.ts'),
+          mcp: resolve(__dirname, 'src/preload/mcp.ts')
         }
       }
     }
@@ -53,7 +54,8 @@ export default defineConfig({
         input: {
           index: resolve(__dirname, 'src/renderer/index.html'),
           // The on-screen countdown during a delayed capture.
-          overlay: resolve(__dirname, 'src/renderer/overlay.html')
+          overlay: resolve(__dirname, 'src/renderer/overlay.html'),
+          mcp: resolve(__dirname, 'src/renderer/mcp.html')
         }
       }
     }
