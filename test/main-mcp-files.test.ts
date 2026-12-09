@@ -58,6 +58,26 @@ describe('writing outputs', () => {
     expect((await resolveOutput({ kind: 'beside-image', image: path, format: 'png' }, dir)).ok).toBe(false)
   })
 
+  it('refuses a pictures folder that is a network share, and uses a local one', async () => {
+    const target: OutputTarget = { kind: 'pictures', stem: 'jolly-otter-mango', format: 'webp' }
+    const share = '\\\\server\\home\\Pictures'
+    expect(failure(await resolveOutput(target, share))).toBe(
+      `Your Pictures folder, ${share}, isn’t a folder on a local drive, so Cawmera won’t write there. Give an output path.`
+    )
+    const pictures = await tempDir()
+    expect(await resolveOutput(target, pictures)).toEqual({ ok: true, value: { path: join(pictures, 'jolly-otter-mango.webp'), numbered: true } })
+  })
+
+  it('refuses a colon after the drive, which would write a stream inside another file', async () => {
+    const dir = await tempDir()
+    await writeFile(join(dir, 'notes.txt'), 'x')
+    const streamPath = join(dir, 'notes.txt:x.png')
+    const message = `${streamPath} has a “:” after the drive, which Windows reads as a stream inside another file. Give a plain file path.`
+    expect(failure(await resolveOutput({ kind: 'given', path: streamPath, role: 'output' }, dir))).toBe(message)
+    expect(failure(await resolveOutput({ kind: 'given', path: streamPath, role: 'original' }, dir))).toBe(message)
+    expect(failure(await readImageFile(streamPath))).toBe(message)
+  })
+
   it('refuses a relative path by saying it must be absolute', async () => {
     expect(failure(await readImageFile('shots/a.png'))).toMatch(/absolute/)
   })

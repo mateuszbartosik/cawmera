@@ -18,6 +18,9 @@ function absoluteLocalPath(path: unknown): Outcome<string> {
   if (!isAbsolute(path)) return refuse(`${path} isn’t an absolute path. Give the full path of a file on this computer.`)
   const resolved = resolve(path)
   if (isUncOrDevicePath(resolved)) return refuse(`${path} leads to a network share or device. Cawmera only uses files on this computer’s own drives.`)
+  if (resolved.slice(2).includes(':')) {
+    return refuse(`${path} has a “:” after the drive, which Windows reads as a stream inside another file. Give a plain file path.`)
+  }
   return { ok: true, value: resolved }
 }
 
@@ -112,8 +115,13 @@ export async function resolveOutput(
       const stem = basename(image.value, extname(image.value))
       return { ok: true, value: { path: join(dirname(image.value), `${stem}-framed.${target.format}`), numbered: true } }
     }
-    case 'pictures':
-      return { ok: true, value: { path: join(picturesFolder, `${target.stem}.${target.format}`), numbered: true } }
+    case 'pictures': {
+      const folder = await localFolder(picturesFolder)
+      if (!folder) {
+        return refuse(`Your Pictures folder, ${picturesFolder}, isn’t a folder on a local drive, so Cawmera won’t write there. Give an output path.`)
+      }
+      return { ok: true, value: { path: join(folder, `${target.stem}.${target.format}`), numbered: true } }
+    }
   }
 }
 
