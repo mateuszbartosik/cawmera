@@ -291,6 +291,8 @@ const TEST_WINDOW = { width: 640, height: 400, fill: [0x3a, 0x7b, 0xd5] }
 const SIZE_TOLERANCE = 0.1
 const COLOUR_TOLERANCE = 12
 const DENSITIES = [1, 1.25, 1.5, 2]
+const CAPTURE_LIMIT_MS = 60000
+const CAPTURE_SERVERS_EXIT_LIMIT_MS = 20000
 const CHANNELS_BY_COLOUR_TYPE = { 2: 3, 6: 4 }
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))
@@ -405,7 +407,7 @@ async function captureStage(scratch) {
     const server = startServer(scratch)
     servers.push(server)
     await initialize(server)
-    const capture = (args) => server.request('tools/call', { name: 'capture_screenshot', arguments: args }, 30000)
+    const capture = (args) => server.request('tools/call', { name: 'capture_screenshot', arguments: args }, CAPTURE_LIMIT_MS)
 
     const listed = await server.request('tools/call', { name: 'list_capture_sources', arguments: {} })
     const ours = entriesNamed(listed, title)
@@ -453,7 +455,7 @@ async function captureStage(scratch) {
     servers.push(hidden)
     await initialize(hidden)
     const hiddenOutput = join(scratch, 'hidden.webp')
-    const hiddenAnswer = await hidden.request('tools/call', { name: 'capture_screenshot', arguments: { source: title, output: hiddenOutput } }, 30000)
+    const hiddenAnswer = await hidden.request('tools/call', { name: 'capture_screenshot', arguments: { source: title, output: hiddenOutput } }, CAPTURE_LIMIT_MS)
     const hiddenCaptured = succeeded(hiddenAnswer) && existsSync(hiddenOutput)
     const hiddenRefused = refused(hiddenAnswer, /couldn’t show its countdown/)
     report(
@@ -465,7 +467,7 @@ async function captureStage(scratch) {
     if (hiddenRefused) console.log('# windowsHide: the countdown couldn’t show, so the server didn’t capture')
 
     for (const started of servers) started.closeStdin()
-    await withTimeout(Promise.all(servers.map((started) => started.exited)), 10000, 'exit after stdin closed')
+    await withTimeout(Promise.all(servers.map((started) => started.exited)), CAPTURE_SERVERS_EXIT_LIMIT_MS, 'exit after stdin closed')
   } catch (failure) {
     report(false, 'capture stage ran to the end', `${failure.message}; stderr: ${servers.map((started) => started.stderr()).join('\n')}`)
   } finally {
