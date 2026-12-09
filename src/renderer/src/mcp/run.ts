@@ -2,13 +2,9 @@ import type { McpHost, ToolResult } from '@shared/mcp'
 import { checkCapture, checkFrameImage } from './arguments'
 import { captureScreenshot, listCaptureSourcesTool } from './capture'
 import { frameImage } from './frame'
-import { ToolError, unwrap } from './tool-error'
+import { failureText, ToolError, unwrap } from './tool-error'
 
 const toolError = (text: string): ToolResult => ({ content: [{ type: 'text', text }], isError: true })
-
-const asSentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`)
-
-const messageOf = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure))
 
 function dispatch(name: string, args: Record<string, unknown>, host: McpHost): Promise<ToolResult> {
   switch (name) {
@@ -27,7 +23,6 @@ export async function runTool(name: string, args: Record<string, unknown>, host:
   try {
     return await dispatch(name, args, host)
   } catch (failure) {
-    if (failure instanceof ToolError) return toolError(failure.message)
-    return toolError(asSentence(`Cawmera couldn’t run ${name}: ${messageOf(failure)}`))
+    return toolError(failureText(name, failure))
   }
 }

@@ -155,6 +155,76 @@ describe('capture_screenshot', () => {
     expect(stopListening).toHaveBeenCalledOnce()
   })
 
+  it('writes nothing when Cancel arrives while the frame is being grabbed', async () => {
+    const { host, pressCancel, stopListening } = fakeHost()
+    vi.mocked(grabFrame).mockImplementation(async () => {
+      calls.push('grabFrame')
+      pressCancel()
+      return picture
+    })
+    const capturing = captureScreenshot(request({ original: 'D:\\shots\\notes.png' }), host)
+    const refused = expect(capturing).rejects.toStrictEqual(
+      new ToolError('The capture was cancelled at the computer. Don’t capture again unless the person asks.')
+    )
+    await vi.advanceTimersByTimeAsync(3000)
+    await refused
+
+    expect(host.writeImage).not.toHaveBeenCalled()
+    expect(frameAndWrite).not.toHaveBeenCalled()
+    expect(picture.close).toHaveBeenCalledOnce()
+    expect(stopStream).toHaveBeenCalledWith(stream)
+    expect(stopListening).toHaveBeenCalledOnce()
+  })
+
+  it('refuses the same file for output and original, whatever its case, before anything shows', async () => {
+    const { host } = fakeHost()
+    const asked = request({
+      original: 'D:\\Shots\\Notes.png',
+      framing: { ...framing, output: { path: 'd:\\shots\\notes.png', format: 'png' } }
+    })
+
+    await expect(captureScreenshot(asked, host)).rejects.toStrictEqual(
+      new ToolError('output and original are the same file, d:\\shots\\notes.png. Give the original a path of its own.')
+    )
+    expect(host.prepareCapture).not.toHaveBeenCalled()
+    expect(getDisplayMedia).not.toHaveBeenCalled()
+    expect(host.showCountdown).not.toHaveBeenCalled()
+  })
+
+  it('names the original when framing fails after it was written', async () => {
+    const { host } = fakeHost()
+    vi.mocked(frameAndWrite).mockRejectedValueOnce(new ToolError('D:\\shots\\notes.webp already exists. Cawmera never overwrites a file; pick another output.'))
+    const capturing = captureScreenshot(request({ original: 'D:\\shots\\notes.png' }), host)
+    const refused = expect(capturing).rejects.toStrictEqual(
+      new ToolError(
+        'D:\\shots\\notes.webp already exists. Cawmera never overwrites a file; pick another output. The original was written to D:\\shots\\notes.png.'
+      )
+    )
+    await vi.advanceTimersByTimeAsync(3000)
+    await refused
+  })
+
+  it('wraps any other framing failure in the usual sentence and still names the original', async () => {
+    const { host } = fakeHost()
+    vi.mocked(frameAndWrite).mockRejectedValueOnce(new Error('the page ran out of memory'))
+    const capturing = captureScreenshot(request({ original: 'D:\\shots\\notes.png' }), host)
+    const refused = expect(capturing).rejects.toStrictEqual(
+      new ToolError('Cawmera couldn’t run capture_screenshot: the page ran out of memory. The original was written to D:\\shots\\notes.png.')
+    )
+    await vi.advanceTimersByTimeAsync(3000)
+    await refused
+  })
+
+  it('leaves a framing failure alone when no original was asked for', async () => {
+    const { host } = fakeHost()
+    const failure = new Error('the page ran out of memory')
+    vi.mocked(frameAndWrite).mockRejectedValueOnce(failure)
+    const capturing = captureScreenshot(request(), host)
+    const refused = expect(capturing).rejects.toBe(failure)
+    await vi.advanceTimersByTimeAsync(3000)
+    await refused
+  })
+
   it('refuses to capture when the countdown can’t be shown', async () => {
     const { host } = fakeHost({ countdownShows: false })
 

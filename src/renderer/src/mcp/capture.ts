@@ -7,7 +7,7 @@ import { grabFrame, SOURCE_CAPTURE_CONSTRAINTS, stopStream } from '../platform/b
 import type { CaptureRequest, Framing } from './arguments'
 import { checkPixels, frameAndWrite, framedResult, loadStyle, pngBytes } from './frame'
 import { findSource, sourcesText } from './sources'
-import { ToolError, unwrap } from './tool-error'
+import { failureText, ToolError, unwrap } from './tool-error'
 
 export const GRAB_TIMEOUT_MS = 5000
 
@@ -58,7 +58,10 @@ export async function captureScreenshot(request: CaptureRequest, host: McpHost):
     const style = await loadStyle(request.framing.style, host)
     const framedOutput = framedOutputFor(request.framing)
     const originalOutput: OutputTarget | null = request.original ? { kind: 'given', path: request.original, role: 'original' } : null
-    unwrap(await host.resolveOutputs(originalOutput ? [framedOutput, originalOutput] : [framedOutput]))
+    const [framedPath, resolvedOriginalPath] = unwrap(await host.resolveOutputs(originalOutput ? [framedOutput, originalOutput] : [framedOutput]))
+    if (resolvedOriginalPath !== undefined && resolvedOriginalPath.toLowerCase() === framedPath.toLowerCase()) {
+      throw new ToolError(`output and original are the same file, ${framedPath}. Give the original a path of its own.`)
+    }
 
     const source = unwrap(findSource(await host.listSources(), request.source))
     if (!(await host.prepareCapture(source.id))) throw new ToolError(`${source.name} can’t be captured.`)
@@ -74,10 +77,16 @@ export async function captureScreenshot(request: CaptureRequest, host: McpHost):
 
     const picture = await grabWithinTimeout(stream, source)
     try {
+      if (cancelled) throw new ToolError(CANCELLED_AT_THE_COMPUTER)
       checkPixels(picture, source.name)
       const originalPath = originalOutput ? unwrap(await host.writeImage(originalOutput, await pngBytes(picture))) : undefined
-      const framed = await frameAndWrite(picture, request.framing, snapDensity(source.scaleFactor), style, framedOutput, host)
-      return framedResult(framed, originalPath)
+      try {
+        const framed = await frameAndWrite(picture, request.framing, snapDensity(source.scaleFactor), style, framedOutput, host)
+        return framedResult(framed, originalPath)
+      } catch (failure) {
+        if (originalPath === undefined) throw failure
+        throw new ToolError(`${failureText('capture_screenshot', failure)} The original was written to ${originalPath}.`)
+      }
     } finally {
       picture.close()
     }
