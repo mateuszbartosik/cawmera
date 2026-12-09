@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { McpHost, ToolResult } from '../src/shared/mcp'
+import type { McpHost, Outcome, OutputTarget, ToolResult } from '../src/shared/mcp'
 import { captureScreenshot, listCaptureSourcesTool } from '../src/renderer/src/mcp/capture'
 import { frameImage } from '../src/renderer/src/mcp/frame'
 import { runTool } from '../src/renderer/src/mcp/run'
@@ -21,7 +21,7 @@ const host: McpHost = {
   showCountdown: vi.fn(),
   tickCountdown: vi.fn(),
   hideCountdown: vi.fn(),
-  onCancel: vi.fn()
+  onCancel: vi.fn(() => () => {})
 }
 
 const toolError = (text: unknown) => ({ content: [{ type: 'text', text }], isError: true })
@@ -69,7 +69,7 @@ describe('runTool', () => {
         capturedAt: 2,
         framing: { output: null, size: { width: 1200, height: 630 }, zoom: 1, crop: null, edge: null, angle: 315, style: null }
       },
-      host
+      expect.anything()
     )
   })
 
@@ -77,7 +77,7 @@ describe('runTool', () => {
     const listed: ToolResult = { content: [{ type: 'text', text: '[]' }] }
     vi.mocked(listCaptureSourcesTool).mockResolvedValueOnce(listed)
     expect(await runTool('list_capture_sources', {}, host)).toBe(listed)
-    expect(listCaptureSourcesTool).toHaveBeenCalledWith(host)
+    expect(listCaptureSourcesTool).toHaveBeenCalledOnce()
 
     const captured: ToolResult = { content: [{ type: 'text', text: 'Wrote D:\\shots\\notes.webp' }] }
     vi.mocked(captureScreenshot).mockResolvedValueOnce(captured)
@@ -89,13 +89,49 @@ describe('runTool', () => {
         original: 'D:\\shots\\notes.png',
         framing: { output: null, size: { width: 1600, height: 1000 }, zoom: 1, crop: null, edge: null, angle: 315, style: null }
       },
-      host
+      expect.anything()
     )
+  })
+
+  it('refuses inputs to list_capture_sources, which takes none', async () => {
+    expect(await runTool('list_capture_sources', { all: true }, host)).toEqual(
+      toolError('Unknown input: all. list_capture_sources takes no inputs.')
+    )
+    expect(listCaptureSourcesTool).not.toHaveBeenCalled()
   })
 
   it('refuses bad capture arguments before any capture starts', async () => {
     expect(await runTool('capture_screenshot', { source: 'Notes', delay: 4 }, host)).toEqual(toolError(expect.stringMatching(/delay/)))
     expect(captureScreenshot).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['frame_image', { image: 'C:\\a.png' }, frameImage],
+    ['capture_screenshot', { source: 'Notes' }, captureScreenshot]
+  ] as const)('lets %s write until a cancel arrives, and nothing after', async (name, args, tool) => {
+    let cancel = () => {}
+    const stopListening = vi.fn()
+    vi.mocked(host.onCancel).mockImplementationOnce((listener) => {
+      cancel = listener
+      return stopListening
+    })
+    vi.mocked(host.writeImage).mockImplementation(async (target) => ({ ok: true, value: target.kind === 'given' ? target.path : '' }))
+    const target: OutputTarget = { kind: 'given', path: 'C:\\out\\a.webp', role: 'output' }
+    const writes: Outcome<string>[] = []
+    vi.mocked(tool).mockImplementationOnce(async (_request: unknown, writer: McpHost): Promise<ToolResult> => {
+      writes.push(await writer.writeImage(target, new Uint8Array([1])))
+      cancel()
+      writes.push(await writer.writeImage(target, new Uint8Array([2])))
+      return { content: [] }
+    })
+
+    await runTool(name, args, host)
+    expect(host.writeImage).toHaveBeenCalledOnce()
+    expect(writes).toEqual([
+      { ok: true, value: 'C:\\out\\a.webp' },
+      { ok: false, message: 'The call was cancelled, so Cawmera didn’t write C:\\out\\a.webp.' }
+    ])
+    expect(stopListening).toHaveBeenCalledOnce()
   })
 })
 

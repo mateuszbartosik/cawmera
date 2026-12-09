@@ -10,6 +10,7 @@ import { findSource, sourcesText } from './sources'
 import { failureText, ToolError, unwrap } from './tool-error'
 
 export const GRAB_TIMEOUT_MS = 5000
+export const OPEN_STREAM_TIMEOUT_MS = 30_000
 
 const COUNTDOWN_NOT_ON_SCREEN = 'Cawmera couldn’t show its countdown on screen, so it didn’t capture.'
 const CANCELLED_AT_THE_COMPUTER = 'The capture was cancelled at the computer. Don’t capture again unless the person asks.'
@@ -24,27 +25,38 @@ function framedOutputFor({ output }: Framing): OutputTarget {
   return output ? { kind: 'given', path: output.path, role: 'output' } : { kind: 'pictures', stem: randomShotName(), format: 'webp' }
 }
 
-async function openStream(source: CaptureSource): Promise<MediaStream> {
+async function within<T>(work: Promise<T>, milliseconds: number, timedOut: () => ToolError): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const tooLate = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(timedOut()), milliseconds)
+  })
   try {
-    return await navigator.mediaDevices.getDisplayMedia(SOURCE_CAPTURE_CONSTRAINTS)
+    return await Promise.race([work, tooLate])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function openStream(source: CaptureSource): Promise<MediaStream> {
+  const opening = navigator.mediaDevices.getDisplayMedia(SOURCE_CAPTURE_CONSTRAINTS)
+  const stopWhateverComesLate = () => {
+    void opening.then(stopStream, () => {})
+    return new ToolError(`Windows didn’t start capturing ${source.name} within ${OPEN_STREAM_TIMEOUT_MS / 1000} s. Try again in a moment.`)
+  }
+  try {
+    return await within(opening, OPEN_STREAM_TIMEOUT_MS, stopWhateverComesLate)
   } catch (failure) {
+    if (failure instanceof ToolError) throw failure
     throw new ToolError(`Couldn’t capture ${source.name}: ${reasonOf(failure)}. It may have closed; call list_capture_sources again.`)
   }
 }
 
-async function grabWithinTimeout(stream: MediaStream, source: CaptureSource): Promise<ImageBitmap> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const noPicture = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new ToolError(`Windows gave no picture of ${source.name}. It may be minimized; ask the person to restore it.`)),
-      GRAB_TIMEOUT_MS
-    )
-  })
-  try {
-    return await Promise.race([grabFrame(stream), noPicture])
-  } finally {
-    clearTimeout(timer)
-  }
+function grabWithinTimeout(stream: MediaStream, source: CaptureSource): Promise<ImageBitmap> {
+  return within(
+    grabFrame(stream),
+    GRAB_TIMEOUT_MS,
+    () => new ToolError(`Windows gave no picture of ${source.name}. It may be minimized; ask the person to restore it.`)
+  )
 }
 
 export async function captureScreenshot(request: CaptureRequest, host: McpHost): Promise<ToolResult> {
@@ -66,6 +78,7 @@ export async function captureScreenshot(request: CaptureRequest, host: McpHost):
     const source = unwrap(findSource(await host.listSources(), request.source))
     if (!(await host.prepareCapture(source.id))) throw new ToolError(`${source.name} can’t be captured.`)
     stream = await openStream(source)
+    if (cancelled) throw new ToolError(CANCELLED_AT_THE_COMPUTER)
 
     countdownShown = true
     const onScreen = await host.showCountdown({ displayId: source.displayId, seconds: request.delay, color: style.glow })

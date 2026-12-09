@@ -263,6 +263,43 @@ describe('capture_screenshot', () => {
     expect(host.showCountdown).not.toHaveBeenCalled()
   })
 
+  it('gives up when Windows doesn’t start the capture within 30 s, and stops a stream that comes later', async () => {
+    let deliverLate: (late: MediaStream) => void = () => {}
+    getDisplayMedia.mockImplementation(() => {
+      calls.push('getDisplayMedia')
+      return new Promise((resolve) => (deliverLate = resolve))
+    })
+    const { host } = fakeHost()
+    let failure: unknown = null
+    captureScreenshot(request(), host).catch((caught: unknown) => (failure = caught))
+    await vi.advanceTimersByTimeAsync(29_999)
+    expect(failure).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+
+    expect(failure).toStrictEqual(new ToolError('Windows didn’t start capturing Notes within 30 s. Try again in a moment.'))
+    expect(host.showCountdown).not.toHaveBeenCalled()
+    expect(stopStream).not.toHaveBeenCalledWith(stream)
+    deliverLate(stream)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stopStream).toHaveBeenCalledWith(stream)
+  })
+
+  it('shows no countdown when a cancel arrives while the capture opens', async () => {
+    const { host, pressCancel, stopListening } = fakeHost()
+    getDisplayMedia.mockImplementation(async () => {
+      calls.push('getDisplayMedia')
+      pressCancel()
+      return stream
+    })
+
+    await expect(captureScreenshot(request(), host)).rejects.toStrictEqual(
+      new ToolError('The capture was cancelled at the computer. Don’t capture again unless the person asks.')
+    )
+    expect(host.showCountdown).not.toHaveBeenCalled()
+    expect(stopStream).toHaveBeenCalledWith(stream)
+    expect(stopListening).toHaveBeenCalledOnce()
+  })
+
   it('says a source Cawmera can’t arm can’t be captured, before opening it', async () => {
     const { host } = fakeHost({ armed: false })
 
