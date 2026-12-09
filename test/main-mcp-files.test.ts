@@ -1,9 +1,26 @@
-import { mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterAll, describe, expect, it } from 'vitest'
+import { join, sep } from 'node:path'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import { MAX_STYLE_FILE_BYTES, readImageFile, readStyleFile, resolveOutput, writeNewFile } from '../src/main/mcp/files'
 import type { Outcome, OutputTarget } from '../src/shared/mcp'
+
+const touchedPaths = vi.hoisted(() => [] as string[])
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    lstat: async (path: string) => {
+      touchedPaths.push(path)
+      return actual.lstat(path)
+    },
+    stat: async (path: string) => {
+      touchedPaths.push(path)
+      return actual.stat(path)
+    }
+  }
+})
 
 const tempDirs: string[] = []
 
@@ -82,6 +99,24 @@ describe('writing outputs', () => {
     expect(failure(await readImageFile('shots/a.png'))).toMatch(/absolute/)
   })
 
+  it.each(['NUL.webp', 'lpt1.png', 'Com9.png', 'aux .png', 'CONOUT$.png'])('refuses the output %s, a name Windows keeps for a device', async (name) => {
+    const dir = await tempDir()
+    expect(failure(await resolveOutput({ kind: 'given', path: join(dir, name), role: 'output' }, dir))).toMatch(/device/)
+  })
+
+  it('refuses device names for an original, an image and a style too', async () => {
+    const dir = await tempDir()
+    expect(failure(await resolveOutput({ kind: 'given', path: join(dir, 'NUL.png'), role: 'original' }, dir))).toMatch(/device/)
+    expect(failure(await readImageFile(join(dir, 'CON.png')))).toMatch(/device/)
+    expect(failure(await readStyleFile(join(dir, 'prn.json')))).toMatch(/device/)
+  })
+
+  it.each(['console.png', 'nul-shot.webp', 'com10.png', 'lpt.png', 'auxiliary.png'])('takes %s, which only looks like a device name', async (name) => {
+    const dir = await tempDir()
+    const path = join(dir, name)
+    expect(await resolveOutput({ kind: 'given', path, role: 'output' }, dir)).toEqual({ ok: true, value: { path, numbered: false } })
+  })
+
   it('refuses an output whose folder is missing, or with the wrong extension', async () => {
     const dir = await tempDir()
     const given = (path: string, role: 'output' | 'original' = 'output') => resolveOutput({ kind: 'given', path, role }, dir)
@@ -103,6 +138,27 @@ describe('reading files', () => {
     expect(failure(await resolveOutput({ kind: 'beside-image', image: join(dir, 'missing.png'), format: 'png' }, dir))).toMatch(
       /no image at/
     )
+  })
+
+  it('never looks past a junction on the way to an image or a style, since one can lead to the network', async () => {
+    const dir = await tempDir()
+    const real = join(dir, 'real')
+    await mkdir(real)
+    await writeFile(join(real, 'a.png'), new Uint8Array([1]))
+    await writeFile(join(real, 'house.json'), '{}')
+    const junction = join(dir, 'junction')
+    await symlink(real, junction, 'junction')
+    touchedPaths.length = 0
+    expect((await readImageFile(join(junction, 'a.png'))).ok).toBe(false)
+    expect((await readStyleFile(join(junction, 'house.json'))).ok).toBe(false)
+    expect((await resolveOutput({ kind: 'beside-image', image: join(junction, 'a.png'), format: 'webp' }, dir)).ok).toBe(false)
+    expect(touchedPaths.filter((path) => path.startsWith(junction + sep))).toEqual([])
+    expect(await readImageFile(join(real, 'a.png'))).toEqual({ ok: true, value: new Uint8Array([1]) })
+  })
+
+  it('says the folder is the problem when an image’s folder is missing', async () => {
+    const dir = await tempDir()
+    expect(failure(await readImageFile(join(dir, 'nowhere', 'a.png')))).toMatch(/folder/)
   })
 
   it('refuses a file too large before reading it', async () => {

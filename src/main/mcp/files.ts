@@ -10,7 +10,15 @@ export const MAX_STYLE_FILE_BYTES = 20 * 1024 * 1024
 const OUTPUT_EXTENSIONS = ['.webp', '.png']
 const HIGHEST_NUMBER = 999
 
+const WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)$/i
+
 const refuse = (message: string): { ok: false; message: string } => ({ ok: false, message })
+const folderMissingOrNotLocal = (path: string) => `The folder for ${path} doesn’t exist, or isn’t a local folder.`
+
+function deviceNameIn(path: string): string | null {
+  const stem = basename(path).split('.')[0].replace(/ +$/, '')
+  return WINDOWS_DEVICE_NAME.test(stem) ? stem.toUpperCase() : null
+}
 
 function absoluteLocalPath(path: unknown): Outcome<string> {
   if (typeof path !== 'string') return refuse('A path must be a string: the full, absolute path of a file on this computer.')
@@ -21,6 +29,8 @@ function absoluteLocalPath(path: unknown): Outcome<string> {
   if (resolved.slice(2).includes(':')) {
     return refuse(`${path} has a “:” after the drive, which Windows reads as a stream inside another file. Give a plain file path.`)
   }
+  const device = deviceNameIn(resolved)
+  if (device) return refuse(`${path} is named ${device}, a name Windows keeps for a device. Pick another file name.`)
   return { ok: true, value: resolved }
 }
 
@@ -53,6 +63,7 @@ async function checkedReadableFile(path: unknown, kind: ReadableFileKind): Promi
   if (!absolute.ok) return absolute
   const extension = extname(absolute.value).toLowerCase()
   if (!kind.extensions.includes(extension)) return refuse(kind.wrongExtension(absolute.value))
+  if (!(await localFolder(dirname(absolute.value)))) return refuse(folderMissingOrNotLocal(absolute.value))
   if (!(await lstat(absolute.value).catch(() => null))) return refuse(kind.missing(absolute.value))
   const file = await localFile(absolute.value, extension)
   if (!file) return refuse(`${absolute.value} isn’t a file on a local drive.`)
@@ -95,9 +106,7 @@ async function resolveGivenOutput(path: string, role: 'output' | 'original'): Pr
         : `${absolute.value} must end in .webp or .png.`
     )
   }
-  if (!(await localFolder(dirname(absolute.value)))) {
-    return refuse(`The folder for ${absolute.value} doesn’t exist, or isn’t a local folder.`)
-  }
+  if (!(await localFolder(dirname(absolute.value)))) return refuse(folderMissingOrNotLocal(absolute.value))
   if (await lstat(absolute.value).catch(() => null)) return refuse(alreadyExists(absolute.value))
   return { ok: true, value: { path: absolute.value, numbered: false } }
 }
