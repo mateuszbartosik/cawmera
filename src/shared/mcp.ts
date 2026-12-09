@@ -1,4 +1,4 @@
-import type { ImageFormat } from './types'
+import type { CaptureSource, CountdownRequest, ImageFormat } from './types'
 
 export type ContentBlock = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
 
@@ -36,6 +36,12 @@ export interface McpHost {
   resolveOutputs(targets: OutputTarget[]): Promise<Outcome<string[]>>
   writeImage(target: OutputTarget, bytes: Uint8Array): Promise<Outcome<string>>
   mainDisplayScaling(): Promise<number>
+  listSources(): Promise<CaptureSource[]>
+  prepareCapture(sourceId: string): Promise<boolean>
+  showCountdown(request: CountdownRequest): Promise<boolean>
+  tickCountdown(remaining: number): void
+  hideCountdown(): Promise<void>
+  onCancel(listener: () => void): () => void
 }
 
 export interface McpPage {

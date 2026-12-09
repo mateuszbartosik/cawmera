@@ -94,6 +94,11 @@ export async function readClipboardImageFallback(): Promise<Blob | null> {
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
+export const SOURCE_CAPTURE_CONSTRAINTS: DisplayMediaStreamOptions = {
+  video: { width: { ideal: 7680 }, height: { ideal: 4320 }, frameRate: { ideal: 10, max: 30 } },
+  audio: false
+}
+
 /** Reads one current frame from a capture stream. */
 export async function grabFrame(stream: MediaStream): Promise<ImageBitmap> {
   const video = document.createElement('video')

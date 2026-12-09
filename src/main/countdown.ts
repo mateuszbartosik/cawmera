@@ -82,9 +82,9 @@ export function createCountdown(onCancel: () => void): Countdown {
     } catch {
       loaded = false
     }
-    const visible = overlay === next && !next.isDestroyed()
-    if (visible) next.showInactive()
-    return loaded && visible
+    const stillWanted = overlay === next && !next.isDestroyed()
+    if (stillWanted) next.showInactive()
+    return loaded && stillWanted && next.isVisible()
   }
 
   const tick = (remaining: number) => {

@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { crc32, deflateSync } from 'node:zlib'
+import { crc32, deflateSync, inflateSync } from 'node:zlib'
 import electron from 'electron'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -35,13 +36,13 @@ function withTimeout(promise, milliseconds, what) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
 
-function startServer(scratch) {
+function startServer(scratch, { windowsHide = false } = {}) {
   const env = { ...process.env, TEMP: scratch, TMP: scratch }
   delete env.ELECTRON_RUN_AS_NODE
   delete env.ELECTRON_RENDERER_URL
   const command = packaged ? join(root, 'release', 'win-unpacked', 'Cawmera.exe') : electron
   const commandArgs = packaged ? ['--mcp'] : [root, '--mcp']
-  const child = spawn(command, commandArgs, { stdio: ['pipe', 'pipe', 'pipe'], shell: false, windowsHide: false, env })
+  const child = spawn(command, commandArgs, { stdio: ['pipe', 'pipe', 'pipe'], shell: false, windowsHide, env })
 
   const stdoutLines = []
   const waiters = new Map()
@@ -64,18 +65,20 @@ function startServer(scratch) {
   })
   const exited = new Promise((resolve) => child.once('exit', (code) => resolve(code)))
   let nextId = 1
+  const start = (method, params) => {
+    const id = nextId++
+    const answer = new Promise((resolve) => waiters.set(id, resolve))
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+    return { id, answer }
+  }
 
   return {
     stdoutLines,
     exited,
     stderr: () => stderr,
     send: (message) => child.stdin.write(JSON.stringify(message) + '\n'),
-    request(method, params, milliseconds = 15000) {
-      const id = nextId++
-      const answer = new Promise((resolve) => waiters.set(id, resolve))
-      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
-      return withTimeout(answer, milliseconds, method)
-    },
+    start,
+    request: (method, params, milliseconds = 15000) => withTimeout(start(method, params).answer, milliseconds, method),
     closeStdin: () => child.stdin.end(),
     kill: () => child.kill()
   }
@@ -284,12 +287,195 @@ async function frameStage(scratch) {
   }
 }
 
-const STAGE_RUNNERS = { stdio: stdioStage, frame: frameStage }
+const TEST_WINDOW = { width: 640, height: 400, fill: [0x3a, 0x7b, 0xd5] }
+const SIZE_TOLERANCE = 0.1
+const COLOUR_TOLERANCE = 12
+const DENSITIES = [1, 1.25, 1.5, 2]
+const CHANNELS_BY_COLOUR_TYPE = { 2: 3, 6: 4 }
+
+const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))
+const snapDensity = (scale) => DENSITIES.reduce((best, density) => (Math.abs(density - scale) < Math.abs(best - scale) ? density : best), 1)
+const within = (value, expected, tolerance) => Math.abs(value - expected) <= expected * tolerance
+
+async function initialize(server) {
+  await server.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'cawmera-check', version: '0' } })
+  server.send({ jsonrpc: '2.0', method: 'notifications/initialized' })
+}
+
+function paeth(left, up, upLeft) {
+  const estimate = left + up - upLeft
+  const fromLeft = Math.abs(estimate - left)
+  const fromUp = Math.abs(estimate - up)
+  const fromUpLeft = Math.abs(estimate - upLeft)
+  if (fromLeft <= fromUp && fromLeft <= fromUpLeft) return left
+  return fromUp <= fromUpLeft ? up : upLeft
+}
+
+const PREDICTORS_BY_FILTER = [() => 0, (left) => left, (_left, up) => up, (left, up) => (left + up) >> 1, paeth]
+
+function unfilteredRow(filter, line, previous, channels) {
+  const predict = PREDICTORS_BY_FILTER[filter]
+  const row = Buffer.alloc(line.length)
+  for (let x = 0; x < line.length; x++) {
+    const left = x >= channels ? row[x - channels] : 0
+    const upLeft = x >= channels ? previous[x - channels] : 0
+    row[x] = (line[x] + predict(left, previous[x], upLeft)) & 0xff
+  }
+  return row
+}
+
+function pngCentrePixel(bytes) {
+  const size = pngSize(bytes)
+  const channels = CHANNELS_BY_COLOUR_TYPE[bytes[25]]
+  if (!size || bytes[24] !== 8 || !channels || bytes[28] !== 0) return null
+  const compressed = []
+  for (let at = 8; at + 12 <= bytes.length; at += 12 + bytes.readUInt32BE(at)) {
+    if (bytes.toString('latin1', at + 4, at + 8) === 'IDAT') compressed.push(bytes.subarray(at + 8, at + 8 + bytes.readUInt32BE(at)))
+  }
+  const filtered = inflateSync(Buffer.concat(compressed))
+  const stride = size.width * channels
+  let row = Buffer.alloc(stride)
+  for (let y = 0; y <= Math.floor(size.height / 2); y++) {
+    const start = y * (stride + 1)
+    row = unfilteredRow(filtered[start], filtered.subarray(start + 1, start + 1 + stride), row, channels)
+  }
+  const at = Math.floor(size.width / 2) * channels
+  return [row[at], row[at + 1], row[at + 2]]
+}
+
+function startTestWindow(scratch, title) {
+  const env = { ...process.env, TEMP: scratch, TMP: scratch }
+  delete env.ELECTRON_RUN_AS_NODE
+  delete env.ELECTRON_RENDERER_URL
+  const script = join(root, 'scripts', 'mcp-check-window.mjs')
+  const child = spawn(electron, [script, `--title=${title}`, '--disable-features=CalculateNativeWinOcclusion'], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    shell: false,
+    windowsHide: false,
+    env
+  })
+  let stderr = ''
+  child.stderr.on('data', (chunk) => (stderr += chunk))
+  child.stdin.on('error', () => {})
+  const exited = new Promise((resolve) => child.once('exit', resolve))
+
+  const firstLine = new Promise((resolve, reject) => {
+    let pending = ''
+    child.on('error', reject)
+    exited.then((code) => reject(new Error(`the test window ended with code ${code} before it was ready; stderr: ${stderr}`)))
+    child.stdout.on('data', (chunk) => {
+      pending += chunk
+      const lines = pending.split('\n')
+      pending = lines.pop()
+      const said = lines.map((line) => line.trim()).find((line) => line !== '')
+      if (said !== undefined) resolve(said)
+    })
+  })
+  const ready = withTimeout(firstLine, 30000, 'the test window’s ready line').then((line) => {
+    const said = JSON.parse(line)
+    if (said.ready !== true || !Number.isFinite(said.scaleFactor)) throw new Error(`the test window said ${line}`)
+    return said
+  })
+
+  return {
+    ready,
+    async close() {
+      child.stdin.end()
+      await withTimeout(exited, 10000, 'the test window’s exit').catch(() => child.kill())
+    }
+  }
+}
+
+function entriesNamed(answer, name) {
+  if (!succeeded(answer)) return null
+  try {
+    const entries = JSON.parse(textOf(answer))
+    return Array.isArray(entries) ? entries.filter((entry) => entry?.name === name) : null
+  } catch {
+    return null
+  }
+}
+
+async function captureStage(scratch) {
+  const title = `Cawmera MCP check ${randomBytes(4).toString('hex')}`
+  const testWindow = startTestWindow(scratch, title)
+  const servers = []
+  try {
+    const { scaleFactor } = await testWindow.ready
+    const server = startServer(scratch)
+    servers.push(server)
+    await initialize(server)
+    const capture = (args) => server.request('tools/call', { name: 'capture_screenshot', arguments: args }, 30000)
+
+    const listed = await server.request('tools/call', { name: 'list_capture_sources', arguments: {} })
+    const ours = entriesNamed(listed, title)
+    const listDetail = ours ? `${ours.length} entries have that name` : succeeded(listed) ? 'the answer isn’t a list of sources' : textOf(listed)
+    report(ours?.length === 1, `list_capture_sources has exactly one entry named ${title}`, listDetail)
+    if (ours?.length !== 1) return
+
+    const output = join(scratch, 'capture.webp')
+    const original = join(scratch, 'capture-original.png')
+    const captured = await capture({ source: title, output, original })
+    const framed = await readFile(output).catch(() => null)
+    report(succeeded(captured) && framed !== null && isWebp(framed), 'capture_screenshot { source: <title>, output, original } succeeds and writes capture.webp', textOf(captured))
+
+    const originalBytes = await readFile(original).catch(() => null)
+    const size = originalBytes && pngSize(originalBytes)
+    const expected = { width: TEST_WINDOW.width * scaleFactor, height: TEST_WINDOW.height * scaleFactor }
+    report(
+      size !== null && within(size.width, expected.width, SIZE_TOLERANCE) && within(size.height, expected.height, SIZE_TOLERANCE),
+      `its original is within 10% of 640 × 400 at ${scaleFactor.toFixed(2)}× (${Math.round(expected.width)} × ${Math.round(expected.height)})`,
+      JSON.stringify(size)
+    )
+    const centre = originalBytes && pngCentrePixel(originalBytes)
+    report(
+      Array.isArray(centre) && centre.every((value, channel) => Math.abs(value - TEST_WINDOW.fill[channel]) <= COLOUR_TOLERANCE),
+      `the original’s centre pixel is within ${COLOUR_TOLERANCE} of #3A7BD5 on each channel`,
+      JSON.stringify(centre)
+    )
+    const snapped = snapDensity(scaleFactor)
+    report(textOf(captured).includes(`captured at ${snapped}×`), `its text says captured at ${snapped}×`, textOf(captured))
+
+    const cancelledOutput = join(scratch, 'cancelled.webp')
+    const cancelled = server.start('tools/call', { name: 'capture_screenshot', arguments: { source: ours[0].id, delay: 5, output: cancelledOutput } })
+    await wait(1500)
+    server.send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: cancelled.id, reason: 'The check cancels it.' } })
+    const answeredAfterCancel = await Promise.race([cancelled.answer.then(() => true), wait(8000).then(() => false)])
+    const pong = await server.request('ping', {})
+    const cancelledWrote = existsSync(cancelledOutput)
+    report(
+      !answeredAfterCancel && JSON.stringify(pong.result) === '{}' && !cancelledWrote,
+      'a capture by id with delay 5, cancelled after 1.5 s, gets no answer within 8 s; ping still answers and nothing is written',
+      JSON.stringify({ answeredAfterCancel, pong, cancelledWrote })
+    )
+
+    const hidden = startServer(scratch, { windowsHide: true })
+    servers.push(hidden)
+    await initialize(hidden)
+    const hiddenOutput = join(scratch, 'hidden.webp')
+    const hiddenAnswer = await hidden.request('tools/call', { name: 'capture_screenshot', arguments: { source: title, output: hiddenOutput } }, 30000)
+    const hiddenCaptured = succeeded(hiddenAnswer) && existsSync(hiddenOutput)
+    const hiddenRefused = refused(hiddenAnswer, /couldn’t show its countdown/)
+    report(
+      hiddenCaptured || hiddenRefused,
+      'a server started with windowsHide: true captures the window, or refuses because its countdown couldn’t show',
+      textOf(hiddenAnswer)
+    )
+    if (hiddenCaptured) console.log('# windowsHide: the countdown showed, and the server captured the window')
+    if (hiddenRefused) console.log('# windowsHide: the countdown couldn’t show, so the server didn’t capture')
+
+    for (const started of servers) started.closeStdin()
+    await withTimeout(Promise.all(servers.map((started) => started.exited)), 10000, 'exit after stdin closed')
+  } catch (failure) {
+    report(false, 'capture stage ran to the end', `${failure.message}; stderr: ${servers.map((started) => started.stderr()).join('\n')}`)
+  } finally {
+    for (const started of servers) started.kill()
+    await testWindow.close()
+  }
+}
+
+const STAGE_RUNNERS = { stdio: stdioStage, frame: frameStage, capture: captureStage }
 
 const scratch = await mkdtemp(join(tmpdir(), 'cawmera-mcp-check-'))
-for (const name of stagesToRun) {
-  const run = STAGE_RUNNERS[name]
-  if (run) await run(scratch)
-  else console.log(`skipped - the ${name} stage isn’t built yet`)
-}
+for (const name of stagesToRun) await STAGE_RUNNERS[name](scratch)
 process.exit(failures > 0 ? 1 : 0)

@@ -1,5 +1,6 @@
 import type { McpHost, ToolResult } from '@shared/mcp'
-import { checkFrameImage } from './arguments'
+import { checkCapture, checkFrameImage } from './arguments'
+import { captureScreenshot, listCaptureSourcesTool } from './capture'
 import { frameImage } from './frame'
 import { ToolError, unwrap } from './tool-error'
 
@@ -11,6 +12,10 @@ const messageOf = (failure: unknown) => (failure instanceof Error ? failure.mess
 
 function dispatch(name: string, args: Record<string, unknown>, host: McpHost): Promise<ToolResult> {
   switch (name) {
+    case 'list_capture_sources':
+      return listCaptureSourcesTool(host)
+    case 'capture_screenshot':
+      return captureScreenshot(unwrap(checkCapture(args)), host)
     case 'frame_image':
       return frameImage(unwrap(checkFrameImage(args)), host)
     default:

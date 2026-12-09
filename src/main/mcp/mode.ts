@@ -1,7 +1,10 @@
-import { app } from 'electron'
+import { app, nativeTheme, screen, session } from 'electron'
 import { Socket } from 'node:net'
 import { join } from 'node:path'
-import { registerFramingServices } from './host-services'
+import { listCaptureSources } from '../capture-sources'
+import { createCountdown } from '../countdown'
+import { handleDisplayMediaRequests } from '../display-media'
+import { registerCaptureServices, registerFramingServices, type CaptureServices } from './host-services'
 import { createLineReader } from './lines'
 import { openMcpPage, type McpPageHost } from './page-host'
 import { createMcpServer, type ToolHost } from './protocol'
@@ -20,9 +23,25 @@ function keepErrorsOffScreen(): void {
   process.on('unhandledRejection', (reason) => console.error(reason))
 }
 
+function captureServicesFor(page: McpPageHost): CaptureServices {
+  return {
+    listSources: () =>
+      listCaptureSources({
+        thumbnailSize: { width: 0, height: 0 },
+        withIcons: false,
+        excludeId: page.mediaSourceId,
+        fallbackDisplay: screen.getPrimaryDisplay()
+      }),
+    arm: handleDisplayMediaRequests(session.defaultSession),
+    countdown: createCountdown(() => page.webContents.send('mcp:cancel'))
+  }
+}
+
 async function openPageWithServices(): Promise<McpPageHost> {
+  nativeTheme.themeSource = 'dark'
   const page = await openMcpPage()
   registerFramingServices(page.webContents)
+  registerCaptureServices(page.webContents, captureServicesFor(page))
   return page
 }
 

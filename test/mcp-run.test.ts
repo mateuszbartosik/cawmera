@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { McpHost, ToolResult } from '../src/shared/mcp'
+import { captureScreenshot, listCaptureSourcesTool } from '../src/renderer/src/mcp/capture'
 import { frameImage } from '../src/renderer/src/mcp/frame'
 import { runTool } from '../src/renderer/src/mcp/run'
 import { ToolError } from '../src/renderer/src/mcp/tool-error'
 
 vi.mock('../src/renderer/src/mcp/frame', () => ({ frameImage: vi.fn() }))
+vi.mock('../src/renderer/src/mcp/capture', () => ({ captureScreenshot: vi.fn(), listCaptureSourcesTool: vi.fn() }))
 
 const { framedResult } = await vi.importActual<typeof import('../src/renderer/src/mcp/frame')>('../src/renderer/src/mcp/frame')
 
@@ -13,7 +15,13 @@ const host: McpHost = {
   readStyle: vi.fn(),
   resolveOutputs: vi.fn(),
   writeImage: vi.fn(),
-  mainDisplayScaling: vi.fn()
+  mainDisplayScaling: vi.fn(),
+  listSources: vi.fn(),
+  prepareCapture: vi.fn(),
+  showCountdown: vi.fn(),
+  tickCountdown: vi.fn(),
+  hideCountdown: vi.fn(),
+  onCancel: vi.fn()
 }
 
 const toolError = (text: unknown) => ({ content: [{ type: 'text', text }], isError: true })
@@ -63,6 +71,31 @@ describe('runTool', () => {
       },
       host
     )
+  })
+
+  it('lists capture sources, and captures with the checked request', async () => {
+    const listed: ToolResult = { content: [{ type: 'text', text: '[]' }] }
+    vi.mocked(listCaptureSourcesTool).mockResolvedValueOnce(listed)
+    expect(await runTool('list_capture_sources', {}, host)).toBe(listed)
+    expect(listCaptureSourcesTool).toHaveBeenCalledWith(host)
+
+    const captured: ToolResult = { content: [{ type: 'text', text: 'Wrote D:\\shots\\notes.webp' }] }
+    vi.mocked(captureScreenshot).mockResolvedValueOnce(captured)
+    expect(await runTool('capture_screenshot', { source: 'Notes', delay: 5, original: 'D:\\shots\\notes.png' }, host)).toBe(captured)
+    expect(captureScreenshot).toHaveBeenCalledWith(
+      {
+        source: 'Notes',
+        delay: 5,
+        original: 'D:\\shots\\notes.png',
+        framing: { output: null, size: { width: 1600, height: 1000 }, zoom: 1, crop: null, edge: null, angle: 315, style: null }
+      },
+      host
+    )
+  })
+
+  it('refuses bad capture arguments before any capture starts', async () => {
+    expect(await runTool('capture_screenshot', { source: 'Notes', delay: 4 }, host)).toEqual(toolError(expect.stringMatching(/delay/)))
+    expect(captureScreenshot).not.toHaveBeenCalled()
   })
 })
 

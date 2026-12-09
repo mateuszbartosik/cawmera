@@ -2,17 +2,25 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { CaptureSource } from '../src/shared/types'
 
-const state = vi.hoisted(() => ({ handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(), pictures: '' }))
+const state = vi.hoisted(() => ({
+  handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
+  listeners: new Map<string, (event: unknown, ...args: unknown[]) => void>(),
+  pictures: ''
+}))
 
 vi.mock('electron', () => ({
   app: { getPath: (name: string) => (name === 'pictures' ? state.pictures : '') },
-  ipcMain: { handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => state.handlers.set(channel, handler) },
+  ipcMain: {
+    handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => state.handlers.set(channel, handler),
+    on: (channel: string, listener: (event: unknown, ...args: unknown[]) => void) => state.listeners.set(channel, listener)
+  },
   screen: { getPrimaryDisplay: () => ({ scaleFactor: 1.5 }) }
 }))
 
-const { registerFramingServices } = await import('../src/main/mcp/host-services')
+const { registerCaptureServices, registerFramingServices } = await import('../src/main/mcp/host-services')
 
 const page = { id: 1 } as unknown as Electron.WebContents
 const stranger = { id: 2 } as unknown as Electron.WebContents
@@ -105,5 +113,63 @@ describe('framing services', () => {
       ok: false,
       message: expect.stringMatching(/no image/)
     })
+  })
+})
+
+describe('capture services', () => {
+  const notes: CaptureSource = { id: 'window:42:0', name: 'Notes', kind: 'window', thumbnail: '', appIcon: null, scaleFactor: 1, displayId: null }
+  const countdown = { show: vi.fn(async () => true), tick: vi.fn(), hide: vi.fn(async () => {}), close: vi.fn() }
+  const capture = { listSources: vi.fn(async () => [notes]), arm: vi.fn((sourceId: unknown) => sourceId === notes.id), countdown }
+  const tick = (sender: Electron.WebContents, remaining: unknown) => state.listeners.get('mcp:countdown-tick')!({ sender }, remaining)
+
+  beforeAll(() => registerCaptureServices(page, capture))
+  beforeEach(() => vi.clearAllMocks())
+
+  it('answers only the hidden page, and hears ticks only from it', () => {
+    for (const channel of ['mcp:list-sources', 'mcp:prepare-capture', 'mcp:countdown-show', 'mcp:countdown-hide']) {
+      expect(() => state.handlers.get(channel)!({ sender: stranger }, { displayId: null, seconds: 3 })).toThrow(/drawing page/)
+    }
+    tick(stranger, 2)
+    expect(capture.listSources).not.toHaveBeenCalled()
+    expect(capture.arm).not.toHaveBeenCalled()
+    expect(countdown.show).not.toHaveBeenCalled()
+    expect(countdown.hide).not.toHaveBeenCalled()
+    expect(countdown.tick).not.toHaveBeenCalled()
+
+    tick(page, 2)
+    expect(countdown.tick).toHaveBeenCalledWith(2)
+  })
+
+  it('lists sources, arms the one asked for and hides the countdown for the page', async () => {
+    expect(await ask('mcp:list-sources')).toEqual([notes])
+    expect(await ask('mcp:prepare-capture', 'window:42:0')).toBe(true)
+    expect(await ask('mcp:prepare-capture', 'C:\\Windows')).toBe(false)
+    expect(capture.arm.mock.calls).toEqual([['window:42:0'], ['C:\\Windows']])
+    await ask('mcp:countdown-hide')
+    expect(countdown.hide).toHaveBeenCalledOnce()
+  })
+
+  it('shows the countdown it’s asked for', async () => {
+    expect(await ask('mcp:countdown-show', { displayId: null, seconds: 3, color: '#7FD3FF' })).toBe(true)
+    expect(await ask('mcp:countdown-show', { displayId: '2528732444', seconds: 5 })).toBe(true)
+    expect(countdown.show.mock.calls).toEqual([[{ displayId: null, seconds: 3, color: '#7FD3FF' }], [{ displayId: '2528732444', seconds: 5 }]])
+  })
+
+  it.each([
+    ['null', null],
+    ['text', '3'],
+    ['no displayId', { seconds: 3 }],
+    ['a displayId that is a number', { displayId: 1, seconds: 3 }],
+    ['seconds that are text', { displayId: null, seconds: '3' }],
+    ['seconds that are not finite', { displayId: null, seconds: Number.POSITIVE_INFINITY }],
+    ['a colour that is not text', { displayId: null, seconds: 3, color: 0xffffff }]
+  ])('shows no countdown for %s', async (_name, request) => {
+    expect(await ask('mcp:countdown-show', request)).toBe(false)
+    expect(countdown.show).not.toHaveBeenCalled()
+  })
+
+  it('ticks only with a finite number', () => {
+    for (const remaining of [Number.NaN, Number.POSITIVE_INFINITY, '2', null]) tick(page, remaining)
+    expect(countdown.tick).not.toHaveBeenCalled()
   })
 })

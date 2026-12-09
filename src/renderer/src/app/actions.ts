@@ -63,6 +63,7 @@ import {
   readClipboardImageFallback,
   saveImage,
   saveImages,
+  SOURCE_CAPTURE_CONSTRAINTS,
   stopStream
 } from '../platform/bridge'
 
@@ -290,10 +291,7 @@ export async function captureSource(source: CaptureSource) {
     store.set({ capture: { phase: 'grabbing', remaining: 0 } })
     const armed = await bridge.prepareCapture(source.id)
     if (!armed) throw new Error('Source rejected')
-    stream = await navigator.mediaDevices.getDisplayMedia({
-      video: { width: { ideal: 7680 }, height: { ideal: 4320 }, frameRate: { ideal: 10, max: 30 } },
-      audio: false
-    })
+    stream = await navigator.mediaDevices.getDisplayMedia(SOURCE_CAPTURE_CONSTRAINTS)
     await bridge.hideWindow()
     countdownShown = true
     const { doc, style } = store.get()

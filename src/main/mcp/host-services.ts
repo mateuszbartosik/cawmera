@@ -1,8 +1,15 @@
 import { app, ipcMain, screen } from 'electron'
 import { basename } from 'node:path'
 import type { Outcome, OutputTarget } from '../../shared/mcp'
-import type { ImageFormat } from '../../shared/types'
+import type { CaptureSource, CountdownRequest, ImageFormat } from '../../shared/types'
+import type { Countdown } from '../countdown'
 import { readImageFile, readStyleFile, resolveOutput, writeNewFile } from './files'
+
+export interface CaptureServices {
+  listSources(): Promise<CaptureSource[]>
+  arm(sourceId: unknown): boolean
+  countdown: Countdown
+}
 
 const NOT_IN_FILE_NAMES = /[<>:"/\\|?*\u0000-\u001f]/
 
@@ -66,4 +73,28 @@ export function registerFramingServices(page: Electron.WebContents): void {
   answerPage(page, 'mcp:resolve-outputs', (targets) => resolveOutputs(targets))
   answerPage(page, 'mcp:write-image', (target, bytes) => writeImage(target, bytes))
   answerPage(page, 'mcp:main-display-scaling', () => screen.getPrimaryDisplay().scaleFactor)
+}
+
+const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
+
+function checkedCountdownRequest(request: unknown): CountdownRequest | null {
+  if (typeof request !== 'object' || request === null) return null
+  const { displayId, seconds, color } = request as Record<string, unknown>
+  if (displayId !== null && typeof displayId !== 'string') return null
+  if (!isFiniteNumber(seconds)) return null
+  if (color !== undefined && typeof color !== 'string') return null
+  return { displayId, seconds, color }
+}
+
+export function registerCaptureServices(page: Electron.WebContents, capture: CaptureServices): void {
+  answerPage(page, 'mcp:list-sources', () => capture.listSources())
+  answerPage(page, 'mcp:prepare-capture', (sourceId) => capture.arm(sourceId))
+  answerPage(page, 'mcp:countdown-show', (request) => {
+    const checked = checkedCountdownRequest(request)
+    return checked ? capture.countdown.show(checked) : false
+  })
+  answerPage(page, 'mcp:countdown-hide', () => capture.countdown.hide())
+  ipcMain.on('mcp:countdown-tick', (event, remaining: unknown) => {
+    if (event.sender === page && isFiniteNumber(remaining)) capture.countdown.tick(remaining)
+  })
 }
