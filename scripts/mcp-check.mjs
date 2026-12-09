@@ -84,19 +84,28 @@ function startServer(scratch, { windowsHide = false } = {}) {
   }
 }
 
+function blankLinesAtStart(lines) {
+  let count = 0
+  while (count < lines.length && lines[count].trim() === '') count++
+  return count
+}
+
 function reportStdoutIsMcpOnly(servers) {
-  const everyLine = servers.flatMap((server) => server.stdoutLines)
-  const allLines = everyLine.filter((line) => line.trim() !== '')
-  const blankLineCount = everyLine.length - allLines.length
-  const everyLineIsJsonRpc = allLines.every((line) => {
+  const startupBlankLines = servers.reduce((sum, server) => sum + blankLinesAtStart(server.stdoutLines), 0)
+  const linesAfterStartup = servers.flatMap((server) => server.stdoutLines.slice(blankLinesAtStart(server.stdoutLines)))
+  const everyLineIsJsonRpc = linesAfterStartup.every((line) => {
     try {
       return JSON.parse(line).jsonrpc === '2.0'
     } catch {
       return false
     }
   })
-  report(allLines.length > 0 && everyLineIsJsonRpc, 'every non-blank line on stdout is a JSON-RPC 2.0 message', JSON.stringify(allLines))
-  if (blankLineCount > 0) console.log(`# note: ${blankLineCount} blank line(s) on stdout from Electron’s startup`)
+  report(
+    linesAfterStartup.length > 0 && everyLineIsJsonRpc,
+    'every line on stdout after Electron’s startup is a JSON-RPC 2.0 message',
+    JSON.stringify(linesAfterStartup)
+  )
+  if (startupBlankLines > 0) console.log(`# note: ${startupBlankLines} blank line(s) on stdout from Electron’s startup, before the first message`)
 }
 
 async function stdioStage(scratch) {
@@ -260,6 +269,16 @@ async function frameStage(scratch) {
       JSON.stringify(ogSize ?? textOf(ogAnswer))
     )
 
+    const ogPixels = ogBytes && pngPixels(ogBytes)
+    const striped = ogPixels ? shareOfStripes(ogPixels) : 0
+    const corner = ogPixels?.pixelAt(2, 2)
+    const cornerIsPlate = Array.isArray(corner) && corner[3] === 255 && !FIXTURE_STRIPES.some((stripe) => isNear(corner, stripe))
+    report(
+      striped >= STRIPED_SHARE.least && striped <= STRIPED_SHARE.most && cornerIsPlate,
+      `og.png shows the fixture on an opaque plate: its stripes cover ${STRIPED_SHARE.least * 100}–${STRIPED_SHARE.most * 100}% of it, and its corner is the plate`,
+      JSON.stringify({ striped: striped.toFixed(2), corner })
+    )
+
     const again = await frame({ image: fixture, output: og, size: 'Article (OG)' })
     const ogAfter = await readFile(og).catch(() => null)
     report(
@@ -296,6 +315,8 @@ async function frameStage(scratch) {
 const TEST_WINDOW = { width: 640, height: 400, fill: [0x3a, 0x7b, 0xd5] }
 const SIZE_TOLERANCE = 0.1
 const COLOUR_TOLERANCE = 12
+const PIXEL_PROBE_STEP = 10
+const STRIPED_SHARE = { least: 0.2, most: 0.95 }
 const DENSITIES = [1, 1.25, 1.5, 2]
 const CAPTURE_LIMIT_MS = 60000
 const CAPTURE_SERVERS_EXIT_LIMIT_MS = 20000
@@ -332,7 +353,7 @@ function unfilteredRow(filter, line, previous, channels) {
   return row
 }
 
-function pngCentrePixel(bytes) {
+function pngPixels(bytes) {
   const size = pngSize(bytes)
   const channels = CHANNELS_BY_COLOUR_TYPE[bytes[25]]
   if (!size || bytes[24] !== 8 || !channels || bytes[28] !== 0) return null
@@ -342,13 +363,34 @@ function pngCentrePixel(bytes) {
   }
   const filtered = inflateSync(Buffer.concat(compressed))
   const stride = size.width * channels
+  const rows = []
   let row = Buffer.alloc(stride)
-  for (let y = 0; y <= Math.floor(size.height / 2); y++) {
+  for (let y = 0; y < size.height; y++) {
     const start = y * (stride + 1)
     row = unfilteredRow(filtered[start], filtered.subarray(start + 1, start + 1 + stride), row, channels)
+    rows.push(row)
   }
-  const at = Math.floor(size.width / 2) * channels
-  return [row[at], row[at + 1], row[at + 2]]
+  const pixelAt = (x, y) => {
+    const at = x * channels
+    const [red, green, blue, alpha = 255] = rows[y].subarray(at, at + channels)
+    return [red, green, blue, alpha]
+  }
+  return { ...size, pixelAt }
+}
+
+const isNear = (pixel, colour) => colour.every((value, channel) => Math.abs(pixel[channel] - value) <= COLOUR_TOLERANCE)
+
+function shareOfStripes(pixels) {
+  let sampled = 0
+  let striped = 0
+  for (let y = 0; y < pixels.height; y += PIXEL_PROBE_STEP) {
+    for (let x = 0; x < pixels.width; x += PIXEL_PROBE_STEP) {
+      sampled++
+      const pixel = pixels.pixelAt(x, y)
+      if (FIXTURE_STRIPES.some((stripe) => isNear(pixel, stripe))) striped++
+    }
+  }
+  return striped / sampled
 }
 
 function startTestWindow(scratch, title) {
@@ -435,9 +477,10 @@ async function captureStage(scratch) {
       `its original is within 10% of 640 × 400 at ${scaleFactor.toFixed(2)}× (${Math.round(expected.width)} × ${Math.round(expected.height)})`,
       JSON.stringify(size)
     )
-    const centre = originalBytes && pngCentrePixel(originalBytes)
+    const originalPixels = originalBytes && pngPixels(originalBytes)
+    const centre = originalPixels && originalPixels.pixelAt(Math.floor(originalPixels.width / 2), Math.floor(originalPixels.height / 2)).slice(0, 3)
     report(
-      Array.isArray(centre) && centre.every((value, channel) => Math.abs(value - TEST_WINDOW.fill[channel]) <= COLOUR_TOLERANCE),
+      Array.isArray(centre) && isNear(centre, TEST_WINDOW.fill),
       `the original’s centre pixel is within ${COLOUR_TOLERANCE} of #3A7BD5 on each channel`,
       JSON.stringify(centre)
     )
