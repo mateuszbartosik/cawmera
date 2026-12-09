@@ -39,7 +39,9 @@ async function showWindow(title) {
     show: false,
     backgroundColor: FILL
   })
+  const painted = new Promise((resolve) => window.once('ready-to-show', resolve))
   await window.loadURL(pageTitled(title))
+  await painted
   window.showInactive()
   await window.webContents.executeJavaScript(AFTER_TWO_FRAMES)
   return screen.getDisplayMatching(window.getBounds()).scaleFactor
