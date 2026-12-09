@@ -84,6 +84,21 @@ function startServer(scratch, { windowsHide = false } = {}) {
   }
 }
 
+function reportStdoutIsMcpOnly(servers) {
+  const everyLine = servers.flatMap((server) => server.stdoutLines)
+  const allLines = everyLine.filter((line) => line.trim() !== '')
+  const blankLineCount = everyLine.length - allLines.length
+  const everyLineIsJsonRpc = allLines.every((line) => {
+    try {
+      return JSON.parse(line).jsonrpc === '2.0'
+    } catch {
+      return false
+    }
+  })
+  report(allLines.length > 0 && everyLineIsJsonRpc, 'every non-blank line on stdout is a JSON-RPC 2.0 message', JSON.stringify(allLines))
+  if (blankLineCount > 0) console.log(`# note: ${blankLineCount} blank line(s) on stdout from Electron’s startup`)
+}
+
 async function stdioStage(scratch) {
   const recordings = join(scratch, 'Cawmera', 'recordings')
   await mkdir(recordings, { recursive: true })
@@ -131,18 +146,7 @@ async function stdioStage(scratch) {
       JSON.stringify([secondInitialized, secondPong])
     )
 
-    const everyLine = servers.flatMap((server) => server.stdoutLines)
-    const allLines = everyLine.filter((line) => line.trim() !== '')
-    const blankLineCount = everyLine.length - allLines.length
-    const everyLineIsJsonRpc = allLines.every((line) => {
-      try {
-        return JSON.parse(line).jsonrpc === '2.0'
-      } catch {
-        return false
-      }
-    })
-    report(allLines.length > 0 && everyLineIsJsonRpc, 'every non-blank line on stdout is a JSON-RPC 2.0 message', JSON.stringify(allLines))
-    if (blankLineCount > 0) console.log(`# note: ${blankLineCount} blank line(s) on stdout from Electron’s startup`)
+    reportStdoutIsMcpOnly(servers)
 
     const profileFolders = (await readdir(join(scratch, 'Cawmera', 'mcp')).catch(() => [])).length
 
@@ -277,6 +281,8 @@ async function frameStage(scratch) {
     const styledPath = join(scratch, 'styled.webp')
     const styled = await frame({ image: fixture, style, output: styledPath })
     report(succeeded(styled) && existsSync(styledPath), 'a style file {"glow":"#FF0000"} frames without error', textOf(styled))
+
+    reportStdoutIsMcpOnly([server])
 
     server.closeStdin()
     await withTimeout(server.exited, 10000, 'exit after stdin closed')
@@ -465,6 +471,8 @@ async function captureStage(scratch) {
     )
     if (hiddenCaptured) console.log('# windowsHide: the countdown showed, and the server captured the window')
     if (hiddenRefused) console.log('# windowsHide: the countdown couldn’t show, so the server didn’t capture')
+
+    reportStdoutIsMcpOnly(servers)
 
     for (const started of servers) started.closeStdin()
     await withTimeout(Promise.all(servers.map((started) => started.exited)), CAPTURE_SERVERS_EXIT_LIMIT_MS, 'exit after stdin closed')
