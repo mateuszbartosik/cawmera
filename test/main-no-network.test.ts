@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { connectDirectly, disableProxyResolution } from '../src/main/no-network'
+import { connectDirectly, disableProxyResolution, keepSessionOffline } from '../src/main/no-network'
 
 describe('no network', () => {
   it('turns proxy resolution off', () => {
@@ -20,5 +20,13 @@ describe('no network', () => {
     await expect(connectDirectly({ setProxy: () => Promise.reject(failure) })).resolves.toBeUndefined()
     expect(logged).toHaveBeenCalledWith('A session couldn’t be set to connect directly', failure)
     logged.mockRestore()
+  })
+
+  it('keeps a session offline: connects directly, with no spellchecker', () => {
+    const session = { setProxy: vi.fn(async () => {}), setSpellCheckerEnabled: vi.fn(), setSpellCheckerLanguages: vi.fn() }
+    keepSessionOffline(session)
+    expect(session.setProxy).toHaveBeenCalledWith({ mode: 'direct' })
+    expect(session.setSpellCheckerEnabled).toHaveBeenCalledWith(false)
+    expect(session.setSpellCheckerLanguages).toHaveBeenCalledWith([])
   })
 })

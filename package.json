@@ -14,6 +14,7 @@
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run && vitest run --config vitest.perf.config.ts",
+    "check:mcp": "node scripts/mcp-check.mjs",
     "test:perf": "vitest run --config vitest.perf.config.ts",
     "bench:export": "node scripts/bench.mjs export",
     "build:web": "vite build --config vite.web.config.ts",

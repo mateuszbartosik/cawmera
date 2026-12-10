@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { decodeBackdrop } from './backdrop'
 import { DEFAULT_DOC, randomAngle, type Density, type Doc, type ExportFormat } from './doc'
+import { CAPTURE_DELAYS, type CaptureDelay } from './limits'
 import { DEFAULT_HOUSE_STYLE, loadHouseStyle, serializeHouseStyle, type HouseStyle } from './house-style'
 import { uniqueShotName } from './shot-names'
 import { releaseRecordingsExcept } from '../recording/registry'
@@ -17,8 +18,7 @@ export const hasBox = (selection: Selection, box: BoxRef) => selection.some((can
 /** What the recording timeline has selected: a stretch of the take, or a zoom (source ms). */
 export type TimelineSelection = { kind: 'range'; start: number; end: number } | { kind: 'zoom'; id: string } | null
 export type Theme = 'dark' | 'light'
-export type CaptureDelay = 3 | 5 | 10
-export const CAPTURE_DELAYS: readonly CaptureDelay[] = [3, 5, 10]
+export { CAPTURE_DELAYS, MAX_SOURCE_PIXELS, type CaptureDelay } from './limits'
 export type CaptureMode = 'screenshot' | 'recording'
 
 /** Every capture counts down, 3 s at the shortest: a stored 0, or anything unknown, loads as 3. */
@@ -533,8 +533,6 @@ export function replaceCanvas(shots: ShotRecord[], activeIndex: number, style: H
 
 const sources = new Map<string, SourceEntry>()
 const MAX_SOURCES = 24
-/** A larger screenshot isn't loaded. */
-export const MAX_SOURCE_PIXELS = 60_000_000
 /** All the screenshots of an opened draft together: about 1.6 GB once decoded. */
 export const MAX_DRAFT_PIXELS = 400_000_000
 

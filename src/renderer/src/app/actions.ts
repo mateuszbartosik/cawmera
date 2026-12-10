@@ -17,9 +17,10 @@ import {
   type Spotlight
 } from './doc'
 import { readBackdrop } from './backdrop'
+import { countDown } from './countdown'
 import { toastExportFailed, toastSaved } from './save-toast'
 import { evenSize } from './size'
-import { DEFAULT_HOUSE_STYLE, houseStyleImported, loadHouseStyle, serializeHouseStyle } from './house-style'
+import { DEFAULT_HOUSE_STYLE, houseStyleFromJson, houseStyleImported, serializeHouseStyle } from './house-style'
 import { shuffledLook } from './shuffle'
 import {
   activeShotName,
@@ -62,11 +63,11 @@ import {
   readClipboardImageFallback,
   saveImage,
   saveImages,
+  SOURCE_CAPTURE_CONSTRAINTS,
   stopStream
 } from '../platform/bridge'
 
 const IMAGE_TYPES = 'image/png,image/jpeg,image/webp,image/gif,image/bmp'
-const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 // ---------------------------------------------------------------------------
 // Loading a screenshot. An empty active shot is filled; otherwise the image gets a new shot at the
@@ -267,27 +268,17 @@ export function cancelCapture() {
   store.set({ capture: { phase: 'idle', remaining: 0 } })
 }
 
-/**
- * Counts down in whole seconds, by the clock: a late timer never stretches a second. False when the
- * capture was cancelled meanwhile.
- */
-export async function countdown(seconds: number, onTick?: (remaining: number) => void): Promise<boolean> {
-  const end = performance.now() + seconds * 1000
-  let shown = 0
-  for (;;) {
-    if (captureCancelled) return false
-    const remaining = Math.ceil((end - performance.now()) / 1000)
-    if (remaining <= 0) break
-    if (remaining !== shown) {
-      shown = remaining
+export const countdown = (seconds: number, onTick?: (remaining: number) => void): Promise<boolean> =>
+  countDown(seconds, {
+    onTick: (remaining) => {
       store.set({ capture: { phase: 'countdown', remaining } })
       onTick?.(remaining)
-    }
-    await wait(Math.min(100, Math.max(10, end - performance.now() - (remaining - 1) * 1000)))
-  }
-  store.set({ capture: { phase: 'grabbing', remaining: 0 } })
-  return true
-}
+    },
+    isCancelled: () => captureCancelled
+  }).then((finished) => {
+    if (finished) store.set({ capture: { phase: 'grabbing', remaining: 0 } })
+    return finished
+  })
 
 /** Desktop: the source was picked in our own dialog; Electron hands it to getDisplayMedia directly. */
 export async function captureSource(source: CaptureSource) {
@@ -300,10 +291,7 @@ export async function captureSource(source: CaptureSource) {
     store.set({ capture: { phase: 'grabbing', remaining: 0 } })
     const armed = await bridge.prepareCapture(source.id)
     if (!armed) throw new Error('Source rejected')
-    stream = await navigator.mediaDevices.getDisplayMedia({
-      video: { width: { ideal: 7680 }, height: { ideal: 4320 }, frameRate: { ideal: 10, max: 30 } },
-      audio: false
-    })
+    stream = await navigator.mediaDevices.getDisplayMedia(SOURCE_CAPTURE_CONSTRAINTS)
     await bridge.hideWindow()
     countdownShown = true
     const { doc, style } = store.get()
@@ -708,15 +696,13 @@ export function importHouseStyle() {
 
 /** A house style shared as a JSON file (Import style, or dropped onto the window). */
 export async function importHouseStyleFile(file: File) {
-  try {
-    const raw: unknown = JSON.parse(await file.text())
-    if (!raw || typeof raw !== 'object' || !('plateFrom' in raw || 'glow' in raw)) throw new Error('not a house style')
-    const style = loadHouseStyle(raw)
-    store.set({ style })
-    toast.success(houseStyleImported(style))
-  } catch {
+  const style = houseStyleFromJson(await file.text().catch(() => ''))
+  if (!style) {
     toast.error(`${file.name} is not a house style`)
+    return
   }
+  store.set({ style })
+  toast.success(houseStyleImported(style))
 }
 
 export function resetHouseStyle() {

@@ -3,7 +3,6 @@ import {
   BrowserWindow,
   clipboard,
   ClipboardItem,
-  desktopCapturer,
   dialog,
   ipcMain,
   Menu,
@@ -15,16 +14,21 @@ import {
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
-import type { CaptureSource, CountdownRequest, DiscardAnswer, DiscardPurpose, ImageFormat, MenuCommand } from '../shared/types'
+import type { CountdownRequest, DiscardAnswer, DiscardPurpose, ImageFormat, MenuCommand } from '../shared/types'
 import { nativeMenuTemplate } from './app-menu'
+import { listCaptureSources } from './capture-sources'
+import { createCountdown, type Countdown } from './countdown'
+import { handleDisplayMediaRequests } from './display-media'
 import { registerDrafts } from './drafts'
 import { registerMediaProtocol, registerMediaScheme } from './media-protocol'
-import { connectDirectly, disableProxyResolution } from './no-network'
+import { isMcpMode } from './mcp/launch'
+import { startMcpMode } from './mcp/mode'
+import { disableProxyResolution, keepSessionOffline } from './no-network'
 import { cancelWarmTake, recordingVideoFile, registerRecording, stopLiveTake } from './recording'
 import { imagesToSave, revealablePath } from './renderer-paths'
 
-registerMediaScheme()
 disableProxyResolution(app.commandLine)
+app.on('session-created', keepSessionOffline)
 
 let win: BrowserWindow | null = null
 /** Set once the renderer agreed to close (no unsaved shots, or the user saved them in a draft or chose to discard them). */
@@ -37,10 +41,10 @@ const clearCloseFallback = () => {
   if (closeFallback) clearTimeout(closeFallback)
   closeFallback = null
 }
-/** Source id armed by the renderer right before it calls getDisplayMedia(). */
-let armedSourceId: string | null = null
+/** The renderer arms a source here right before it calls getDisplayMedia(). */
+let armCapture: (sourceId: unknown) => boolean = () => false
 /** The on-screen countdown while a delayed capture waits. */
-let overlay: BrowserWindow | null = null
+let countdown: Countdown | null = null
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -78,129 +82,6 @@ function buildMenu() {
 }
 
 // ---------------------------------------------------------------------------
-// Capture: the renderer picks a source in its own dialog, arms it here, then calls
-// getDisplayMedia(). This handler hands that exact source to Chromium, so there is no system picker.
-
-function registerDisplayMedia() {
-  session.defaultSession.setDisplayMediaRequestHandler(
-    (_request, callback) => {
-      const id = armedSourceId
-      armedSourceId = null
-      if (!id) {
-        callback({})
-        return
-      }
-      // Ask only for the armed kind: when window enumeration fails, a combined query returns
-      // nothing at all, and the capture would fail with "Invalid capture constraints".
-      const type = id.startsWith('screen:') ? 'screen' : 'window'
-      desktopCapturer
-        .getSources({ types: [type], thumbnailSize: { width: 0, height: 0 } })
-        .then((sources) => {
-          const source = sources.find((candidate) => candidate.id === id)
-          callback(source ? { video: source } : {})
-        })
-        .catch(() => callback({}))
-    },
-    { useSystemPicker: false }
-  )
-}
-
-async function listSources(): Promise<CaptureSource[]> {
-  const own = win?.getMediaSourceId()
-  const thumbnailSize = { width: 480, height: 300 }
-  // Screens and windows are listed separately: when window enumeration fails or times out,
-  // a combined call returns nothing at all, and screens must stay available.
-  const screens = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize }).catch(() => [])
-  const windows = await desktopCapturer
-    .getSources({ types: ['window'], thumbnailSize, fetchWindowIcons: true })
-    .then((list) => list.filter((source) => !source.thumbnail.isEmpty())) // minimized windows can't be captured
-    .catch(() => [])
-  const sources = [...screens, ...windows]
-  const displays = screen.getAllDisplays()
-  const fallback = win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay()
-  return sources
-    .filter((source) => source.id !== own && source.name.trim() !== '')
-    .map((source) => {
-      const kind: CaptureSource['kind'] = source.id.startsWith('screen:') ? 'screen' : 'window'
-      const display = kind === 'screen' ? displays.find((d) => String(d.id) === source.display_id) : undefined
-      return {
-        id: source.id,
-        name: source.name,
-        kind,
-        thumbnail: source.thumbnail.isEmpty() ? '' : source.thumbnail.toDataURL(),
-        appIcon: source.appIcon && !source.appIcon.isEmpty() ? source.appIcon.toDataURL() : null,
-        scaleFactor: (display ?? fallback).scaleFactor,
-        displayId: kind === 'screen' && source.display_id ? source.display_id : null
-      }
-    })
-}
-
-// ---------------------------------------------------------------------------
-// Countdown: a small always-on-top bubble in the middle of the screen being captured (or the one
-// under the pointer, for window captures). It never takes focus, so a menu opened during the delay
-// stays open, and it is closed before the frame is read. Deliberately an ordinary small window:
-// no full-screen click-through overlay and no capture exclusion, which security tools associate
-// with screen-hiding malware.
-
-const COUNTDOWN_SIZE = { width: 220, height: 230 }
-
-function overlayDisplay(displayId: string | null): Electron.Display {
-  const match = displayId ? screen.getAllDisplays().find((display) => String(display.id) === displayId) : undefined
-  return match ?? screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
-}
-
-function closeCountdown() {
-  const current = overlay
-  overlay = null
-  if (current && !current.isDestroyed()) current.destroy()
-}
-
-async function showCountdown(request: CountdownRequest) {
-  closeCountdown()
-  const { bounds } = overlayDisplay(request.displayId)
-  const seconds = Math.max(1, Math.min(60, Math.round(request.seconds)))
-  const next = new BrowserWindow({
-    x: Math.round(bounds.x + (bounds.width - COUNTDOWN_SIZE.width) / 2),
-    y: Math.round(bounds.y + (bounds.height - COUNTDOWN_SIZE.height) / 2),
-    ...COUNTDOWN_SIZE,
-    show: false,
-    frame: false,
-    transparent: true,
-    backgroundColor: '#00000000',
-    resizable: false,
-    movable: false,
-    minimizable: false,
-    maximizable: false,
-    fullscreenable: false,
-    skipTaskbar: true,
-    focusable: false,
-    hasShadow: false,
-    alwaysOnTop: true,
-    title: 'Cawmera countdown',
-    webPreferences: {
-      preload: join(__dirname, '../preload/overlay.js'),
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      spellcheck: false
-    }
-  })
-  overlay = next
-  next.setAlwaysOnTop(true, 'screen-saver')
-  next.webContents.on('will-navigate', (event) => event.preventDefault())
-  const color = typeof request.color === 'string' && /^#[0-9a-f]{6}$/i.test(request.color) ? request.color : '#FFFFFF'
-  const query = { seconds: String(seconds), color }
-  const devUrl = process.env['ELECTRON_RENDERER_URL']
-  try {
-    if (!app.isPackaged && devUrl) await next.loadURL(`${devUrl}/overlay.html?${new URLSearchParams(query)}`)
-    else await next.loadFile(join(__dirname, '../renderer/overlay.html'), { query })
-  } catch {
-    // A countdown that fails to load must not block the capture.
-  }
-  if (overlay === next && !next.isDestroyed()) next.showInactive()
-}
-
-// ---------------------------------------------------------------------------
 // IPC
 
 interface SaveDialogOptions {
@@ -233,13 +114,16 @@ async function saveBytesWithDialog(bytes: unknown, suggestedName: unknown, optio
 
 function registerIpc() {
   ipcMain.handle('app:version', () => app.getVersion())
-  ipcMain.handle('sources:list', () => listSources())
+  ipcMain.handle('sources:list', () =>
+    listCaptureSources({
+      thumbnailSize: { width: 480, height: 300 },
+      withIcons: true,
+      excludeId: win?.getMediaSourceId() ?? null,
+      fallbackDisplay: win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay()
+    })
+  )
 
-  ipcMain.handle('capture:prepare', (_event, id: unknown) => {
-    if (typeof id !== 'string' || !/^(screen|window):/.test(id)) return false
-    armedSourceId = id
-    return true
-  })
+  ipcMain.handle('capture:prepare', (_event, id: unknown) => armCapture(id))
 
   ipcMain.handle('window:hide', async () => {
     if (!win) return
@@ -260,29 +144,20 @@ function registerIpc() {
   ipcMain.handle('countdown:show', (_event, request: unknown) => {
     const r = (request && typeof request === 'object' ? request : {}) as Partial<CountdownRequest>
     if (typeof r.seconds !== 'number' || !Number.isFinite(r.seconds)) return
-    return showCountdown({
-      displayId: typeof r.displayId === 'string' ? r.displayId : null,
-      seconds: r.seconds,
-      color: typeof r.color === 'string' ? r.color : undefined
-    })
+    return countdown
+      ?.show({
+        displayId: typeof r.displayId === 'string' ? r.displayId : null,
+        seconds: r.seconds,
+        color: typeof r.color === 'string' ? r.color : undefined
+      })
+      .then(() => undefined)
   })
 
   ipcMain.on('countdown:tick', (_event, remaining: unknown) => {
-    if (overlay && !overlay.isDestroyed() && typeof remaining === 'number') overlay.webContents.send('countdown:tick', remaining)
+    if (typeof remaining === 'number') countdown?.tick(remaining)
   })
 
-  ipcMain.handle('countdown:hide', async () => {
-    const shown = overlay !== null
-    closeCountdown()
-    // Let the compositor drop it before any frame is read.
-    if (shown) await wait(180)
-  })
-
-  ipcMain.on('overlay:cancel', (event) => {
-    if (!overlay || event.sender !== overlay.webContents) return
-    closeCountdown()
-    win?.webContents.send('capture-cancel')
-  })
+  ipcMain.handle('countdown:hide', () => countdown?.hide())
 
   ipcMain.on('window:progress', (_event, value: unknown) => {
     if (win && typeof value === 'number' && Number.isFinite(value)) win.setProgressBar(value < 0 ? -1 : Math.min(1, value))
@@ -445,14 +320,14 @@ function createWindow() {
     }, 3000)
   })
   win.on('closed', () => {
-    closeCountdown()
+    countdown?.close()
     win = null
     closeApproved = false
   })
   // Dropped files must never navigate the window away from the app.
   win.webContents.on('will-navigate', (event) => event.preventDefault())
   const cancelCaptureInProgress = () => {
-    closeCountdown()
+    countdown?.close()
     cancelWarmTake()
   }
   win.webContents.on('render-process-gone', cancelCaptureInProgress)
@@ -467,39 +342,37 @@ function createWindow() {
   else void win.loadFile(join(__dirname, '../renderer/index.html'))
 }
 
-if (!app.requestSingleInstanceLock()) {
-  app.quit()
-} else {
-  app.on('second-instance', () => {
-    if (!win) return
-    if (win.isMinimized()) win.restore()
-    win.focus()
-  })
-
-  // No spellchecking anywhere, so Chromium never fetches a dictionary from Google's CDN: Cawmera
-  // makes no network requests at all. Done as each session is created, before any download starts.
-  // The same goes for proxies: Cawmera never makes a request, so it never looks for a proxy (WPAD, DNS).
-  app.on('session-created', (created) => {
-    void connectDirectly(created)
-    created.setSpellCheckerEnabled(false)
-    created.setSpellCheckerLanguages([])
-  })
-
-  app.whenReady().then(() => {
-    nativeTheme.themeSource = 'dark'
-    buildMenu()
-    registerIpc()
-    registerDisplayMedia()
-    registerRecording(() => win)
-    holdCloseWhileDraftIsWritten = registerDrafts(() => win)
-    registerMediaProtocol(recordingVideoFile)
-    createWindow()
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+function startApp(): void {
+  registerMediaScheme()
+  if (!app.requestSingleInstanceLock()) {
+    app.quit()
+  } else {
+    app.on('second-instance', () => {
+      if (!win) return
+      if (win.isMinimized()) win.restore()
+      win.focus()
     })
-  })
 
-  app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') app.quit()
-  })
+    app.whenReady().then(() => {
+      nativeTheme.themeSource = 'dark'
+      buildMenu()
+      countdown = createCountdown(() => win?.webContents.send('capture-cancel'))
+      armCapture = handleDisplayMediaRequests(session.defaultSession)
+      registerIpc()
+      registerRecording(() => win)
+      holdCloseWhileDraftIsWritten = registerDrafts(() => win)
+      registerMediaProtocol(recordingVideoFile)
+      createWindow()
+      app.on('activate', () => {
+        if (BrowserWindow.getAllWindows().length === 0) createWindow()
+      })
+    })
+
+    app.on('window-all-closed', () => {
+      if (process.platform !== 'darwin') app.quit()
+    })
+  }
 }
+
+if (isMcpMode(process.argv)) startMcpMode()
+else startApp()

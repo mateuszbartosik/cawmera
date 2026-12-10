@@ -2,7 +2,7 @@ import { lstat, mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/pro
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import { imagesToSave, isUncOrDevicePath, localFile, revealablePath } from '../src/main/renderer-paths'
+import { imagesToSave, isUncOrDevicePath, localFile, localFolder, revealablePath } from '../src/main/renderer-paths'
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
@@ -116,6 +116,15 @@ describe('paths the renderer names', () => {
     const { real } = await linkedFolders()
     const roundabout = [real, 'deeper', '..', 'a.cawmera'].join(sep)
     expect(await localFile(roundabout, '.cawmera')).toBe(join(real, 'a.cawmera'))
+  })
+
+  it('gives a local folder, and nothing for a file or a missing path', async () => {
+    const { dir, real, junction } = await linkedFolders()
+    expect(await localFolder(real)).toBe(real)
+    expect(await localFolder(dir)).toBe(dir)
+    for (const refused of [join(real, 'a.cawmera'), join(dir, 'missing'), junction, 'relative', '//server/share', '', 7, null]) {
+      expect(await localFolder(refused)).toBeNull()
+    }
   })
 
   it('reveals a local file or folder with no link on the way, and nothing else', async () => {
