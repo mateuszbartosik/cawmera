@@ -7,7 +7,7 @@ import { readImageFile, readStyleFile, resolveOutput, type FileWriter } from './
 
 export interface CaptureServices {
   listSources(): Promise<CaptureSource[]>
-  arm(sourceId: unknown): boolean
+  arm(source: CaptureSource): void
   countdown: Countdown
 }
 
@@ -87,8 +87,16 @@ function checkedCountdownRequest(request: unknown): CountdownRequest | null {
 }
 
 export function registerCaptureServices(page: Electron.WebContents, capture: CaptureServices): void {
-  answerPage(page, 'mcp:list-sources', () => capture.listSources())
-  answerPage(page, 'mcp:prepare-capture', (sourceId) => capture.arm(sourceId))
+  let listed: CaptureSource[] = []
+  answerPage(page, 'mcp:list-sources', async () => {
+    listed = await capture.listSources()
+    return listed
+  })
+  answerPage(page, 'mcp:prepare-capture', (sourceId) => {
+    const source = listed.find((candidate) => candidate.id === sourceId)
+    if (source) capture.arm(source)
+    return source !== undefined
+  })
   answerPage(page, 'mcp:countdown-show', (request) => {
     const checked = checkedCountdownRequest(request)
     return checked ? capture.countdown.show(checked) : false

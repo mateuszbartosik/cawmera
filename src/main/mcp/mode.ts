@@ -33,7 +33,7 @@ function captureServicesFor(page: McpPageHost): CaptureServices {
         excludeId: page.mediaSourceId,
         fallbackDisplay: screen.getPrimaryDisplay()
       }),
-    arm: handleDisplayMediaRequests(session.defaultSession),
+    arm: handleDisplayMediaRequests(session.defaultSession).armListed,
     countdown: createCountdown(() => page.webContents.send('mcp:cancel'))
   }
 }
