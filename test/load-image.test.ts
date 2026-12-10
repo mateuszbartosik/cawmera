@@ -122,6 +122,21 @@ describe('an image opened, dropped or pasted', () => {
     expect(createImageBitmap).not.toHaveBeenCalled()
   })
 
+  it('goes by its header’s size, not a smaller one the browser reads', async () => {
+    sizeTheBrowserReads = { width: 1200, height: 800 }
+    decodesTo(10_000, 6_001)
+    await loadBlob(png(10_000, 6_001), 'shot.png', 'drop')
+    expect(toast.error).toHaveBeenCalledWith('That image is too large', { description: 'Use a screenshot under 60 megapixels.' })
+    expect(createImageBitmap).not.toHaveBeenCalled()
+  })
+
+  it('can’t be read when its header fits but it won’t decode', async () => {
+    createImageBitmap.mockRejectedValue(new DOMException('The source image could not be decoded.', 'InvalidStateError'))
+    await loadBlob(png(1200, 800), 'shot.png', 'drop')
+    expect(toast.error).toHaveBeenCalledWith('Could not read shot.png')
+    expect(store.get().doc.sourceId).toBeNull()
+  })
+
   it('is still refused when it decodes over 60 megapixels though its header says less, and its bitmap is closed', async () => {
     const bitmap = decodesTo(10_000, 6_001)
     await loadBlob(png(1200, 800), 'shot.png', 'drop')
