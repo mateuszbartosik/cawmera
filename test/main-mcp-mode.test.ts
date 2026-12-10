@@ -69,10 +69,16 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
   return {
     ...actual,
-    writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
-      state.writeStarted()
-      await state.writeMayFinish
-      return actual.writeFile(...args)
+    open: async (path: string, flags: string) => {
+      const file = await actual.open(path, flags)
+      return {
+        writeFile: async (data: Uint8Array) => {
+          state.writeStarted()
+          await state.writeMayFinish
+          return file.writeFile(data)
+        },
+        close: () => file.close()
+      }
     }
   }
 })

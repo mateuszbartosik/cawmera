@@ -1,4 +1,4 @@
-import { lstat, readFile, stat, writeFile } from 'node:fs/promises'
+import { lstat, open, readFile, rm, stat, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import type { Outcome, OutputTarget } from '../../shared/mcp'
 import { isUncOrDevicePath, localFile, localFolder } from '../renderer-paths'
@@ -139,11 +139,20 @@ function errorReason(error: unknown): string {
 }
 
 async function writeIfAbsent(path: string, bytes: Uint8Array): Promise<'written' | 'exists' | Error> {
+  let file: FileHandle
   try {
-    await writeFile(path, bytes, { flag: 'wx' })
-    return 'written'
+    file = await open(path, 'wx')
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'EEXIST' ? 'exists' : (error as Error)
+  }
+  try {
+    await file.writeFile(bytes)
+    await file.close()
+    return 'written'
+  } catch (error) {
+    await file.close().catch(() => {})
+    await rm(path, { force: true, maxRetries: 3 }).catch(() => {})
+    return error as Error
   }
 }
 

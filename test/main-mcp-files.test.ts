@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
@@ -6,9 +7,11 @@ import { MAX_STYLE_FILE_BYTES, readImageFile, readStyleFile, resolveOutput, writ
 import type { Outcome, OutputTarget } from '../src/shared/mcp'
 
 const touchedPaths = vi.hoisted(() => [] as string[])
+const diskFull = vi.hoisted(() => ({ afterBytes: null as number | null }))
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
+  const noSpaceLeft = () => Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })
   return {
     ...actual,
     lstat: async (path: string) => {
@@ -18,6 +21,24 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     stat: async (path: string) => {
       touchedPaths.push(path)
       return actual.stat(path)
+    },
+    writeFile: async (path: string, data: Uint8Array, options?: { flag?: string }) => {
+      const afterBytes = diskFull.afterBytes
+      if (afterBytes === null) return actual.writeFile(path, data, options)
+      await actual.writeFile(path, data.subarray(0, afterBytes), options)
+      throw noSpaceLeft()
+    },
+    open: async (path: string, flags: string) => {
+      const file = await actual.open(path, flags)
+      const afterBytes = diskFull.afterBytes
+      if (afterBytes === null) return file
+      return {
+        writeFile: async (data: Uint8Array) => {
+          await file.writeFile(data.subarray(0, afterBytes))
+          throw noSpaceLeft()
+        },
+        close: () => file.close()
+      }
     }
   }
 })
@@ -45,6 +66,21 @@ describe('writing outputs', () => {
     expect(failure(await resolveOutput(target, dir))).toMatch(/already exists/)
     expect(failure(await writeNewFile({ path, numbered: false }, new Uint8Array([2, 2])))).toMatch(/already exists/)
     expect([...(await readFile(path))]).toEqual([1, 1])
+  })
+
+  it('removes a file it couldn’t finish writing, so the name stays free', async () => {
+    const dir = await tempDir()
+    const path = join(dir, 'out.webp')
+    diskFull.afterBytes = 2
+    try {
+      expect(failure(await writeNewFile({ path, numbered: false }, new Uint8Array([1, 2, 3, 4])))).toBe(
+        `Couldn’t write ${path}: ENOSPC: no space left on device, write`
+      )
+    } finally {
+      diskFull.afterBytes = null
+    }
+    expect(existsSync(path)).toBe(false)
+    expect(await writeNewFile({ path, numbered: false }, new Uint8Array([5]))).toEqual({ ok: true, value: path })
   })
 
   it('numbers a default name that’s taken: -framed, then -framed-2', async () => {
