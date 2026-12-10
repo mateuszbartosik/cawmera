@@ -357,7 +357,7 @@ function startApp(): void {
       nativeTheme.themeSource = 'dark'
       buildMenu()
       countdown = createCountdown(() => win?.webContents.send('capture-cancel'))
-      armCapture = handleDisplayMediaRequests(session.defaultSession)
+      armCapture = handleDisplayMediaRequests(session.defaultSession).armById
       registerIpc()
       registerRecording(() => win)
       holdCloseWhileDraftIsWritten = registerDrafts(() => win)

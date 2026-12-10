@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { listCaptureSources } from '../capture-sources'
 import { createCountdown } from '../countdown'
 import { handleDisplayMediaRequests } from '../display-media'
+import { createFileWriter, type FileWriter } from './files'
 import { registerCaptureServices, registerFramingServices, type CaptureServices } from './host-services'
 import { createLineReader } from './lines'
 import { openMcpPage, type McpPageHost } from './page-host'
@@ -32,15 +33,15 @@ function captureServicesFor(page: McpPageHost): CaptureServices {
         excludeId: page.mediaSourceId,
         fallbackDisplay: screen.getPrimaryDisplay()
       }),
-    arm: handleDisplayMediaRequests(session.defaultSession),
+    arm: handleDisplayMediaRequests(session.defaultSession).armListed,
     countdown: createCountdown(() => page.webContents.send('mcp:cancel'))
   }
 }
 
-async function openPageWithServices(): Promise<McpPageHost> {
+async function openPageWithServices(writer: FileWriter): Promise<McpPageHost> {
   nativeTheme.themeSource = 'dark'
   const page = await openMcpPage()
-  registerFramingServices(page.webContents)
+  registerFramingServices(page.webContents, writer)
   registerCaptureServices(page.webContents, captureServicesFor(page))
   return page
 }
@@ -73,12 +74,14 @@ export function startMcpMode(): void {
     lastMessageFlushed = new Promise((flushed) => process.stdout.write(message + '\n', () => flushed()))
   }
 
-  let leaving = false
+  const writer = createFileWriter()
+  const quitting = new AbortController()
   const leave = (code: number, ...why: unknown[]): void => {
-    if (leaving) return
-    leaving = true
+    if (quitting.signal.aborted) return
     if (why.length > 0) console.error(...why)
-    setImmediate(() => void lastMessageFlushed.then(() => app.exit(code)))
+    quitting.abort()
+    const filesWritten = writer.finishWriting()
+    setImmediate(() => void filesWritten.then(() => lastMessageFlushed).then(() => app.exit(code)))
   }
 
   const clientInput = openClientPipe()
@@ -87,13 +90,13 @@ export function startMcpMode(): void {
     return
   }
 
-  const page = app.whenReady().then(openPageWithServices)
+  const page = app.whenReady().then(() => openPageWithServices(writer))
   page.then(
     (opened) => opened.onGone((reason) => leave(1, `Cawmera’s drawing page stopped (${reason}).`)),
     (failure) => leave(1, 'Cawmera couldn’t open its drawing page:', failure)
   )
 
-  const server = createMcpServer({ name: 'cawmera', title: 'Cawmera', version: app.getVersion() }, toolsOnPage(page), send)
+  const server = createMcpServer({ name: 'cawmera', title: 'Cawmera', version: app.getVersion() }, toolsOnPage(page), send, quitting.signal)
   const lines = createLineReader((line) => void server.receive(line))
 
   process.stdout.on('error', () => leave(0))

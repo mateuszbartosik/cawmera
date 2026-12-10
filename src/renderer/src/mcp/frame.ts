@@ -6,6 +6,7 @@ import { blobBytes } from '../platform/bridge'
 import { renderImage } from '../render/compose'
 import type { Size } from '../render/geometry'
 import { docFor, settledCrop, type FrameImageRequest, type Framing } from './arguments'
+import { sizeInHeader } from './image-header'
 import { ToolError, unwrap } from './tool-error'
 
 export const PREVIEW_MAX_WIDTH = 800
@@ -19,10 +20,10 @@ export interface FramedImage {
   preview: string
 }
 
-export function checkPixels(picture: ImageBitmap, label: string): void {
-  if (picture.width * picture.height <= MAX_SOURCE_PIXELS) return
+export function checkPixels(size: Size, label: string): void {
+  if (size.width * size.height <= MAX_SOURCE_PIXELS) return
   throw new ToolError(
-    `${label} is ${picture.width} × ${picture.height} pixels, over Cawmera’s limit of ${MAX_SOURCE_PIXELS / 1_000_000} megapixels.`
+    `${label} is ${size.width} × ${size.height} pixels, over Cawmera’s limit of ${MAX_SOURCE_PIXELS / 1_000_000} megapixels.`
   )
 }
 
@@ -108,11 +109,16 @@ export function framedResult(framed: FramedImage, originalPath?: string): ToolRe
   return { content: [{ type: 'text', text }, { type: 'image', data: preview, mimeType: 'image/jpeg' }] }
 }
 
+const unreadable = (path: string) => new ToolError(`${path} couldn’t be read as an image.`)
+
 async function decodeImage(path: string, bytes: Uint8Array): Promise<ImageBitmap> {
+  const size = sizeInHeader(bytes)
+  if (!size) throw unreadable(path)
+  checkPixels(size, path)
   try {
     return await createImageBitmap(new Blob([bytes as Uint8Array<ArrayBuffer>]))
   } catch {
-    throw new ToolError(`${path} couldn’t be read as an image.`)
+    throw unreadable(path)
   }
 }
 

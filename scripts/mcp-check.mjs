@@ -198,18 +198,27 @@ function pngChunk(type, data) {
   return Buffer.concat([length, typeAndData, crc])
 }
 
-function stripedPng(width, height, stripes) {
+function rgbPngHeader(width, height) {
   const header = Buffer.alloc(13)
   header.writeUInt32BE(width, 0)
   header.writeUInt32BE(height, 4)
   header.set([8, 2, 0, 0, 0], 8)
+  return pngChunk('IHDR', header)
+}
+
+function stripedPng(width, height, stripes) {
   const rowLength = 1 + width * 3
   const rows = Buffer.alloc(rowLength * height)
   for (let y = 0; y < height; y++) {
     const colour = stripes[Math.floor((y * stripes.length) / height)]
     for (let x = 0; x < width; x++) rows.set(colour, y * rowLength + 1 + x * 3)
   }
-  return Buffer.concat([PNG_SIGNATURE, pngChunk('IHDR', header), pngChunk('IDAT', deflateSync(rows)), pngChunk('IEND', Buffer.alloc(0))])
+  return Buffer.concat([PNG_SIGNATURE, rgbPngHeader(width, height), pngChunk('IDAT', deflateSync(rows)), pngChunk('IEND', Buffer.alloc(0))])
+}
+
+function pngWithOneRow(width, height) {
+  const firstRow = deflateSync(Buffer.alloc(1 + width * 3))
+  return Buffer.concat([PNG_SIGNATURE, rgbPngHeader(width, height), pngChunk('IDAT', firstRow), pngChunk('IEND', Buffer.alloc(0))])
 }
 
 const isWebp = (bytes) => bytes.length >= 12 && bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP'
@@ -306,6 +315,17 @@ async function frameStage(scratch) {
     const styledPath = join(scratch, 'styled.webp')
     const styled = await frame({ image: fixture, style, output: styledPath })
     report(succeeded(styled) && existsSync(styledPath), 'a style file {"glow":"#FF0000"} frames without error', textOf(styled))
+
+    const huge = join(scratch, 'huge.png')
+    const hugeBytes = pngWithOneRow(100_000, 100_000)
+    await writeFile(huge, hugeBytes)
+    const hugeAnswer = await frame({ image: huge })
+    const pongAfterHuge = await server.request('ping', {}, 5000).catch(() => null)
+    report(
+      refused(hugeAnswer, /100000 × 100000 pixels, over Cawmera’s limit of 60 megapixels/) && JSON.stringify(pongAfterHuge?.result) === '{}',
+      `a ${hugeBytes.length}-byte PNG whose header says 100000 × 100000 is refused as over 60 megapixels, and ping still answers`,
+      JSON.stringify([textOf(hugeAnswer), pongAfterHuge])
+    )
 
     server.closeStdin()
     try {
