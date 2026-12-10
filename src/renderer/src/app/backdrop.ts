@@ -36,7 +36,7 @@ export async function readBackdrop(file: Blob): Promise<{ url: string; bitmap: I
 const fitsBackdrop = (size: Size) => Math.max(size.width, size.height) <= BACKDROP_MAX_SIDE
 
 /** The size an image declares, read by the browser without decoding its pixels; null when it can't be read. */
-function declaredSize(image: Blob): Promise<Size | null> {
+export function declaredSize(image: Blob): Promise<Size | null> {
   const url = URL.createObjectURL(image)
   return new Promise<Size | null>((resolve) => {
     const element = new Image()

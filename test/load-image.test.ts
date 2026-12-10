@@ -10,6 +10,24 @@ vi.mock('../src/renderer/src/platform/bridge', async (importOriginal) => ({
 const createImageBitmap = vi.fn<(image: Blob) => Promise<ImageBitmap>>()
 vi.stubGlobal('createImageBitmap', createImageBitmap)
 
+let sizeTheBrowserReads: { width: number; height: number } | null = null
+
+class FakeImage {
+  onload: (() => void) | null = null
+  onerror: (() => void) | null = null
+  naturalWidth = 0
+  naturalHeight = 0
+  set src(_url: string) {
+    queueMicrotask(() => {
+      if (!sizeTheBrowserReads) return this.onerror?.()
+      this.naturalWidth = sizeTheBrowserReads.width
+      this.naturalHeight = sizeTheBrowserReads.height
+      this.onload?.()
+    })
+  }
+}
+vi.stubGlobal('Image', FakeImage)
+
 const { clearSource, loadBlob } = await import('../src/renderer/src/app/actions')
 const { getSource, store } = await import('../src/renderer/src/app/store')
 
@@ -54,6 +72,7 @@ function decodesTo(width: number, height: number) {
 
 beforeEach(() => {
   createImageBitmap.mockReset()
+  sizeTheBrowserReads = null
   vi.mocked(toast.error).mockClear()
   clearSource()
 })
@@ -81,15 +100,31 @@ describe('an image opened, dropped or pasted', () => {
     expect(getSource(store.get().doc.sourceId)).toMatchObject({ width: 10_000, height: 6_000 })
   })
 
-  it('is left to the decoder when its header gives no size', async () => {
+  it('is refused before decoding when its header gives no size and the browser reads one over 60 megapixels', async () => {
+    sizeTheBrowserReads = { width: 9000, height: 7000 }
+    decodesTo(9000, 7000)
+    await loadBlob(avif(), 'shot.avif', 'drop')
+    expect(toast.error).toHaveBeenCalledWith('That image is too large', { description: 'Use a screenshot under 60 megapixels.' })
+    expect(createImageBitmap).not.toHaveBeenCalled()
+  })
+
+  it('is decoded when its header gives no size and the browser reads one that fits', async () => {
+    sizeTheBrowserReads = { width: 1200, height: 800 }
     decodesTo(1200, 800)
     await loadBlob(avif(), 'shot.avif', 'drop')
     expect(getSource(store.get().doc.sourceId)).toMatchObject({ width: 1200, height: 800 })
   })
 
-  it('is still refused when it decodes over 60 megapixels, and its bitmap is closed', async () => {
-    const bitmap = decodesTo(10_000, 6_001)
+  it('can’t be read when neither its header nor the browser gives a size, and isn’t decoded', async () => {
+    decodesTo(1200, 800)
     await loadBlob(avif(), 'shot.avif', 'drop')
+    expect(toast.error).toHaveBeenCalledWith('Could not read shot.avif')
+    expect(createImageBitmap).not.toHaveBeenCalled()
+  })
+
+  it('is still refused when it decodes over 60 megapixels though its header says less, and its bitmap is closed', async () => {
+    const bitmap = decodesTo(10_000, 6_001)
+    await loadBlob(png(1200, 800), 'shot.png', 'drop')
     expect(toast.error).toHaveBeenCalledWith('That image is too large', { description: 'Use a screenshot under 60 megapixels.' })
     expect(bitmap.close).toHaveBeenCalled()
     expect(store.get().doc.sourceId).toBeNull()

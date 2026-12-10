@@ -16,7 +16,7 @@ import {
   type Fill,
   type Spotlight
 } from './doc'
-import { readBackdrop } from './backdrop'
+import { declaredSize, readBackdrop } from './backdrop'
 import { countDown } from './countdown'
 import { toastExportFailed, toastSaved } from './save-toast'
 import { evenSize } from './size'
@@ -77,6 +77,7 @@ const IMAGE_TYPES = 'image/png,image/jpeg,image/webp,image/gif,image/bmp'
 
 const isTooLarge = ({ width, height }: Size) => width * height > MAX_SOURCE_PIXELS
 const toastTooLarge = () => toast.error('That image is too large', { description: 'Use a screenshot under 60 megapixels.' })
+const toastUnreadable = (name: string) => toast.error(`Could not read ${name}`)
 
 export async function loadBitmap(bitmap: ImageBitmap, meta: { name: string; origin: SourceEntry['origin']; density?: Density }) {
   if (isTooLarge(bitmap)) {
@@ -128,14 +129,18 @@ export async function loadBlob(blob: Blob, name: string, origin: SourceEntry['or
     return
   }
   try {
-    const declared = sizeInHeader(await blobBytes(blob))
-    if (declared && isTooLarge(declared)) {
+    const declared = sizeInHeader(await blobBytes(blob)) ?? (await declaredSize(blob))
+    if (!declared) {
+      toastUnreadable(name)
+      return
+    }
+    if (isTooLarge(declared)) {
       toastTooLarge()
       return
     }
     await loadBitmap(await createImageBitmap(blob), { name, origin })
   } catch {
-    toast.error(`Could not read ${name}`)
+    toastUnreadable(name)
   }
 }
 
