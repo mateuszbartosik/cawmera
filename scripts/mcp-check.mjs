@@ -63,7 +63,7 @@ function startServer(scratch, { windowsHide = false } = {}) {
       newline = pending.indexOf('\n')
     }
   })
-  const exited = new Promise((resolve) => child.once('exit', (code) => resolve(code)))
+  const exited = new Promise((resolve) => child.once('close', (code) => resolve(code)))
   let nextId = 1
   const start = (method, params) => {
     const id = nextId++
@@ -74,6 +74,7 @@ function startServer(scratch, { windowsHide = false } = {}) {
 
   return {
     stdoutLines,
+    unfinishedLine: () => pending,
     exited,
     stderr: () => stderr,
     send: (message) => child.stdin.write(JSON.stringify(message) + '\n'),
@@ -90,22 +91,27 @@ function blankLinesAtStart(lines) {
   return count
 }
 
+function isJsonRpc(line) {
+  try {
+    return JSON.parse(line).jsonrpc === '2.0'
+  } catch {
+    return false
+  }
+}
+
 function reportStdoutIsMcpOnly(servers) {
-  const startupBlankLines = servers.reduce((sum, server) => sum + blankLinesAtStart(server.stdoutLines), 0)
-  const linesAfterStartup = servers.flatMap((server) => server.stdoutLines.slice(blankLinesAtStart(server.stdoutLines)))
-  const everyLineIsJsonRpc = linesAfterStartup.every((line) => {
-    try {
-      return JSON.parse(line).jsonrpc === '2.0'
-    } catch {
-      return false
-    }
-  })
+  const startupBlankLines = servers.map((server) => blankLinesAtStart(server.stdoutLines))
+  const linesAfterStartup = servers.flatMap((server, at) => server.stdoutLines.slice(startupBlankLines[at]))
+  const unfinishedLines = servers.map((server) => server.unfinishedLine()).filter((line) => line !== '')
+  const strayLines = linesAfterStartup.filter((line) => !isJsonRpc(line))
+  const nothingSaid = linesAfterStartup.length === 0 && unfinishedLines.length === 0
   report(
-    linesAfterStartup.length > 0 && everyLineIsJsonRpc,
-    'every line on stdout after Electron’s startup is a JSON-RPC 2.0 message',
-    JSON.stringify(linesAfterStartup)
+    linesAfterStartup.length > 0 && strayLines.length === 0 && unfinishedLines.length === 0,
+    'every line on stdout after Electron’s startup, until the server exits, is a whole JSON-RPC 2.0 message',
+    nothingSaid ? 'no messages on stdout' : JSON.stringify({ strayLines, unfinishedLines })
   )
-  if (startupBlankLines > 0) console.log(`# note: ${startupBlankLines} blank line(s) on stdout from Electron’s startup, before the first message`)
+  const blankLines = startupBlankLines.reduce((sum, count) => sum + count, 0)
+  if (blankLines > 0) console.log(`# note: ${blankLines} blank line(s) on stdout from Electron’s startup, before the first message`)
 }
 
 async function stdioStage(scratch) {
@@ -155,13 +161,12 @@ async function stdioStage(scratch) {
       JSON.stringify([secondInitialized, secondPong])
     )
 
-    reportStdoutIsMcpOnly(servers)
-
     const profileFolders = (await readdir(join(scratch, 'Cawmera', 'mcp')).catch(() => [])).length
 
     for (const server of servers) server.closeStdin()
     const codes = await withTimeout(Promise.all(servers.map((server) => server.exited)), 10000, 'exit after stdin closed').catch(() => null)
     report(codes !== null && codes.every((code) => code === 0), 'closing stdin ends each server with exit code 0', JSON.stringify(codes))
+    reportStdoutIsMcpOnly(servers)
 
     report(
       existsSync(join(recordings, 'keep.txt')) && profileFolders <= 2,
@@ -181,6 +186,7 @@ const FIXTURE_STRIPES = [
   [242, 169, 59]
 ]
 const TOOL_NAMES = ['list_capture_sources', 'capture_screenshot', 'frame_image']
+const UNREADABLE_PNG = 'missing, or a PNG this check can’t read (it reads 8-bit RGB or RGBA without interlacing)'
 const PREVIEW_MAX_WIDTH = 800
 
 function pngChunk(type, data) {
@@ -285,7 +291,7 @@ async function frameStage(scratch) {
     report(
       striped >= STRIPED_SHARE.least && striped <= STRIPED_SHARE.most && cornerIsPlate,
       `og.png shows the fixture on an opaque plate: its stripes cover ${STRIPED_SHARE.least * 100}–${STRIPED_SHARE.most * 100}% of it, and its corner is the plate`,
-      JSON.stringify({ striped: striped.toFixed(2), corner })
+      ogPixels ? JSON.stringify({ striped: striped.toFixed(2), corner }) : UNREADABLE_PNG
     )
 
     const again = await frame({ image: fixture, output: og, size: 'Article (OG)' })
@@ -321,10 +327,12 @@ async function frameStage(scratch) {
       JSON.stringify([textOf(hugeAnswer), pongAfterHuge])
     )
 
-    reportStdoutIsMcpOnly([server])
-
     server.closeStdin()
-    await withTimeout(server.exited, 10000, 'exit after stdin closed')
+    try {
+      await withTimeout(server.exited, 10000, 'exit after stdin closed')
+    } finally {
+      reportStdoutIsMcpOnly([server])
+    }
   } catch (failure) {
     report(false, 'frame stage ran to the end', `${failure.message}; stderr: ${server.stderr()}`)
   } finally {
@@ -376,21 +384,30 @@ function unfilteredRow(filter, line, previous, channels) {
 function pngPixels(bytes) {
   const size = pngSize(bytes)
   const channels = CHANNELS_BY_COLOUR_TYPE[bytes[25]]
-  if (!size || bytes[24] !== 8 || !channels || bytes[28] !== 0) return null
+  if (!size || size.width === 0 || size.height === 0 || bytes[24] !== 8 || !channels || bytes[28] !== 0) return null
   const compressed = []
   for (let at = 8; at + 12 <= bytes.length; at += 12 + bytes.readUInt32BE(at)) {
     if (bytes.toString('latin1', at + 4, at + 8) === 'IDAT') compressed.push(bytes.subarray(at + 8, at + 8 + bytes.readUInt32BE(at)))
   }
-  const filtered = inflateSync(Buffer.concat(compressed))
+  let filtered
+  try {
+    filtered = inflateSync(Buffer.concat(compressed))
+  } catch {
+    return null
+  }
   const stride = size.width * channels
+  if (filtered.length < size.height * (stride + 1)) return null
   const rows = []
   let row = Buffer.alloc(stride)
   for (let y = 0; y < size.height; y++) {
     const start = y * (stride + 1)
-    row = unfilteredRow(filtered[start], filtered.subarray(start + 1, start + 1 + stride), row, channels)
+    const filter = filtered[start]
+    if (filter >= PREDICTORS_BY_FILTER.length) return null
+    row = unfilteredRow(filter, filtered.subarray(start + 1, start + 1 + stride), row, channels)
     rows.push(row)
   }
   const pixelAt = (x, y) => {
+    if (x < 0 || y < 0 || x >= size.width || y >= size.height) return null
     const at = x * channels
     const [red, green, blue, alpha = 255] = rows[y].subarray(at, at + channels)
     return [red, green, blue, alpha]
@@ -498,11 +515,11 @@ async function captureStage(scratch) {
       JSON.stringify(size)
     )
     const originalPixels = originalBytes && pngPixels(originalBytes)
-    const centre = originalPixels && originalPixels.pixelAt(Math.floor(originalPixels.width / 2), Math.floor(originalPixels.height / 2)).slice(0, 3)
+    const centre = originalPixels?.pixelAt(Math.floor(originalPixels.width / 2), Math.floor(originalPixels.height / 2))?.slice(0, 3)
     report(
       Array.isArray(centre) && isNear(centre, TEST_WINDOW.fill),
       `the original’s centre pixel is within ${COLOUR_TOLERANCE} of #3A7BD5 on each channel`,
-      JSON.stringify(centre)
+      originalPixels ? JSON.stringify(centre) : UNREADABLE_PNG
     )
     const snapped = snapDensity(scaleFactor)
     report(textOf(captured).includes(`captured at ${snapped}×`), `its text says captured at ${snapped}×`, textOf(captured))
@@ -535,10 +552,12 @@ async function captureStage(scratch) {
     if (hiddenCaptured) console.log('# windowsHide: the countdown showed, and the server captured the window')
     if (hiddenRefused) console.log('# windowsHide: the countdown couldn’t show, so the server didn’t capture')
 
-    reportStdoutIsMcpOnly(servers)
-
     for (const started of servers) started.closeStdin()
-    await withTimeout(Promise.all(servers.map((started) => started.exited)), CAPTURE_SERVERS_EXIT_LIMIT_MS, 'exit after stdin closed')
+    try {
+      await withTimeout(Promise.all(servers.map((started) => started.exited)), CAPTURE_SERVERS_EXIT_LIMIT_MS, 'exit after stdin closed')
+    } finally {
+      reportStdoutIsMcpOnly(servers)
+    }
   } catch (failure) {
     report(false, 'capture stage ran to the end', `${failure.message}; stderr: ${servers.map((started) => started.stderr()).join('\n')}`)
   } finally {

@@ -8,6 +8,11 @@ import { checkPixels, frameAndWrite, framedResult, loadStyle, pngBytes, type Fra
 import { ToolError } from '../src/renderer/src/mcp/tool-error'
 import { grabFrame, SOURCE_CAPTURE_CONSTRAINTS, stopStream } from '../src/renderer/src/platform/bridge'
 
+declare const process: {
+  on(event: 'unhandledRejection', listener: (reason: unknown) => void): void
+  off(event: 'unhandledRejection', listener: (reason: unknown) => void): void
+}
+
 vi.mock('../src/renderer/src/platform/bridge', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/renderer/src/platform/bridge')>()),
   grabFrame: vi.fn(),
@@ -36,6 +41,7 @@ const notes: CaptureSource = { id: 'window:42:0', name: 'Notes', kind: 'window',
 const framing: Framing = { output: null, size: { width: 1600, height: 1000 }, zoom: 1, crop: null, edge: null, angle: 315, style: null }
 const request = (changes: Partial<CaptureRequest> = {}): CaptureRequest => ({ source: 'Notes', delay: 3, original: null, framing, ...changes })
 
+const CANCELLED = 'The capture was cancelled at the computer. Don’t capture again unless the person asks.'
 const ok = <T>(value: T): Outcome<T> => ({ ok: true, value })
 const pathOf = (target: OutputTarget) => (target.kind === 'given' ? target.path : `C:\\Pictures\\shot.${target.format}`)
 const countedDown = ['resolveOutputs', 'listSources', 'prepareCapture', 'getDisplayMedia', 'showCountdown 3', 'tick 3', 'tick 2', 'tick 1', 'hideCountdown']
@@ -140,7 +146,7 @@ describe('capture_screenshot', () => {
     const { host, pressCancel, stopListening } = fakeHost()
     const capturing = captureScreenshot(request(), host)
     const refused = expect(capturing).rejects.toStrictEqual(
-      new ToolError('The capture was cancelled at the computer. Don’t capture again unless the person asks.')
+      new ToolError(CANCELLED)
     )
     await vi.advanceTimersByTimeAsync(1500)
     pressCancel()
@@ -164,7 +170,7 @@ describe('capture_screenshot', () => {
     })
     const capturing = captureScreenshot(request({ original: 'D:\\shots\\notes.png' }), host)
     const refused = expect(capturing).rejects.toStrictEqual(
-      new ToolError('The capture was cancelled at the computer. Don’t capture again unless the person asks.')
+      new ToolError(CANCELLED)
     )
     await vi.advanceTimersByTimeAsync(3000)
     await refused
@@ -293,11 +299,82 @@ describe('capture_screenshot', () => {
     })
 
     await expect(captureScreenshot(request(), host)).rejects.toStrictEqual(
-      new ToolError('The capture was cancelled at the computer. Don’t capture again unless the person asks.')
+      new ToolError(CANCELLED)
     )
     expect(host.showCountdown).not.toHaveBeenCalled()
     expect(stopStream).toHaveBeenCalledWith(stream)
     expect(stopListening).toHaveBeenCalledOnce()
+  })
+
+  it('neither arms nor opens the capture when a cancel arrives while it looks for the source', async () => {
+    const { host, pressCancel } = fakeHost()
+    vi.mocked(host.listSources).mockImplementation(async () => {
+      calls.push('listSources')
+      pressCancel()
+      return [notes]
+    })
+
+    await expect(captureScreenshot(request(), host)).rejects.toStrictEqual(new ToolError(CANCELLED))
+    expect(host.prepareCapture).not.toHaveBeenCalled()
+    expect(getDisplayMedia).not.toHaveBeenCalled()
+  })
+
+  it('doesn’t open the capture when a cancel arrives while it’s armed', async () => {
+    const { host, pressCancel } = fakeHost()
+    vi.mocked(host.prepareCapture).mockImplementation(async () => {
+      calls.push('prepareCapture')
+      pressCancel()
+      return true
+    })
+
+    await expect(captureScreenshot(request(), host)).rejects.toStrictEqual(new ToolError(CANCELLED))
+    expect(getDisplayMedia).not.toHaveBeenCalled()
+  })
+
+  it('stops waiting for the capture to open when a cancel arrives, and stops a stream that comes later', async () => {
+    let deliverLate: (late: MediaStream) => void = () => {}
+    getDisplayMedia.mockImplementation(() => {
+      calls.push('getDisplayMedia')
+      return new Promise((resolve) => (deliverLate = resolve))
+    })
+    const { host, pressCancel, stopListening } = fakeHost()
+    let failure: unknown = null
+    captureScreenshot(request(), host).catch((caught: unknown) => (failure = caught))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(failure).toBeNull()
+    pressCancel()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(failure).toStrictEqual(new ToolError(CANCELLED))
+    expect(host.showCountdown).not.toHaveBeenCalled()
+    expect(stopListening).toHaveBeenCalledOnce()
+    deliverLate(stream)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stopStream).toHaveBeenCalledWith(stream)
+  })
+
+  it('lets a capture that fails after the 30 s are up go quietly', async () => {
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      let failLate: (reason: unknown) => void = () => {}
+      getDisplayMedia.mockImplementation(() => {
+        calls.push('getDisplayMedia')
+        return new Promise((_, reject) => (failLate = reject))
+      })
+      const { host } = fakeHost()
+      let failure: unknown = null
+      captureScreenshot(request(), host).catch((caught: unknown) => (failure = caught))
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(failure).toStrictEqual(new ToolError('Windows didn’t start capturing Notes within 30 s. Try again in a moment.'))
+
+      failLate(new DOMException('Could not start video source', 'NotReadableError'))
+      vi.useRealTimers()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
   })
 
   it('says a source Cawmera can’t arm can’t be captured, before opening it', async () => {

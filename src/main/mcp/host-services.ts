@@ -3,7 +3,7 @@ import { basename } from 'node:path'
 import type { Outcome, OutputTarget } from '../../shared/mcp'
 import type { CaptureSource, CountdownRequest, ImageFormat } from '../../shared/types'
 import type { Countdown } from '../countdown'
-import { readImageFile, readStyleFile, resolveOutput, type FileWriter } from './files'
+import { deviceNameIn, readImageFile, readStyleFile, resolveOutput, type FileWriter } from './files'
 
 export interface CaptureServices {
   listSources(): Promise<CaptureSource[]>
@@ -19,7 +19,7 @@ const NO_IMAGE_BYTES: Outcome<never> = { ok: false, message: 'Cawmera’s drawin
 const isFormat = (value: unknown): value is ImageFormat => value === 'webp' || value === 'png'
 
 function isPlainFileName(name: string): boolean {
-  return name !== '' && name !== '.' && name !== '..' && basename(name) === name && !NOT_IN_FILE_NAMES.test(name)
+  return name !== '' && name !== '.' && name !== '..' && basename(name) === name && !NOT_IN_FILE_NAMES.test(name) && !deviceNameIn(name)
 }
 
 function checkedTarget(target: unknown): OutputTarget | null {

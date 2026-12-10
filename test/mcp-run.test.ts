@@ -25,6 +25,7 @@ const host: McpHost = {
 }
 
 const toolError = (text: unknown) => ({ content: [{ type: 'text', text }], isError: true })
+const hostServicesBesidesWriting = () => expect.objectContaining(Object.fromEntries(Object.entries(host).filter(([name]) => name !== 'writeImage')))
 
 describe('runTool', () => {
   beforeEach(() => vi.clearAllMocks())
@@ -69,7 +70,7 @@ describe('runTool', () => {
         capturedAt: 2,
         framing: { output: null, size: { width: 1200, height: 630 }, zoom: 1, crop: null, edge: null, angle: 315, style: null }
       },
-      expect.anything()
+      hostServicesBesidesWriting()
     )
   })
 
@@ -77,7 +78,7 @@ describe('runTool', () => {
     const listed: ToolResult = { content: [{ type: 'text', text: '[]' }] }
     vi.mocked(listCaptureSourcesTool).mockResolvedValueOnce(listed)
     expect(await runTool('list_capture_sources', {}, host)).toBe(listed)
-    expect(listCaptureSourcesTool).toHaveBeenCalledOnce()
+    expect(listCaptureSourcesTool).toHaveBeenCalledExactlyOnceWith(hostServicesBesidesWriting())
 
     const captured: ToolResult = { content: [{ type: 'text', text: 'Wrote D:\\shots\\notes.webp' }] }
     vi.mocked(captureScreenshot).mockResolvedValueOnce(captured)
@@ -89,7 +90,7 @@ describe('runTool', () => {
         original: 'D:\\shots\\notes.png',
         framing: { output: null, size: { width: 1600, height: 1000 }, zoom: 1, crop: null, edge: null, angle: 315, style: null }
       },
-      expect.anything()
+      hostServicesBesidesWriting()
     )
   })
 

@@ -153,6 +153,27 @@ describe('MCP protocol', () => {
     expect(host.callTool).toHaveBeenCalledTimes(1)
   })
 
+  it('drops a call cancelled while its tool is being looked up, without running or answering it', async () => {
+    const listing = deferred<ToolDefinition[]>()
+    host.listTools = () => listing.promise
+    const call = server.receive(request(1, 'tools/call', { name: 'frame_image' }))
+    await server.receive(notification('notifications/cancelled', { requestId: 1 }))
+    listing.resolve([FRAME_TOOL])
+    await call
+    expect(host.callTool).not.toHaveBeenCalled()
+    expect(raw).toEqual([])
+  })
+
+  it('sends nothing for a call cancelled while looking up its tool fails', async () => {
+    let failListing!: (failure: Error) => void
+    host.listTools = () => new Promise((_, reject) => (failListing = reject))
+    const call = server.receive(request(1, 'tools/call', { name: 'frame_image' }))
+    await server.receive(notification('notifications/cancelled', { requestId: 1 }))
+    failListing(new Error('page gone'))
+    await call
+    expect(raw).toEqual([])
+  })
+
   it('asks the running call to stop when it’s cancelled, and never answers it', async () => {
     const running = deferred<ToolResult>()
     host.callTool.mockImplementationOnce(() => running.promise)
