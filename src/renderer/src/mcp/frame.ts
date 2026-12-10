@@ -1,12 +1,12 @@
 import type { McpHost, OutputTarget, ToolResult } from '@shared/mcp'
 import { FORMAT_LABEL, snapDensity, type Density, type ExportFormat } from '../app/doc'
 import { DEFAULT_HOUSE_STYLE, houseStyleFromJson, type HouseStyle } from '../app/house-style'
+import { sizeInHeader } from '../app/image-header'
 import { MAX_SOURCE_PIXELS } from '../app/limits'
 import { blobBytes } from '../platform/bridge'
 import { renderImage } from '../render/compose'
 import type { Size } from '../render/geometry'
 import { docFor, settledCrop, type FrameImageRequest, type Framing } from './arguments'
-import { sizeInHeader } from './image-header'
 import { ToolError, unwrap } from './tool-error'
 
 export const PREVIEW_MAX_WIDTH = 800

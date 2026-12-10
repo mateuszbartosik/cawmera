@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { sizeInHeader } from '../src/renderer/src/mcp/image-header'
+import { sizeInHeader } from '../src/renderer/src/app/image-header'
 
 const ascii = (text: string) => [...text].map((char) => char.charCodeAt(0))
 const u16le = (value: number) => [value & 0xff, (value >>> 8) & 0xff]
