@@ -15,7 +15,7 @@ const WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|con
 const refuse = (message: string): { ok: false; message: string } => ({ ok: false, message })
 const folderMissingOrNotLocal = (path: string) => `The folder for ${path} doesn’t exist, or isn’t a local folder.`
 
-function deviceNameIn(path: string): string | null {
+export function deviceNameIn(path: string): string | null {
   const stem = basename(path).split('.')[0].replace(/ +$/, '')
   return WINDOWS_DEVICE_NAME.test(stem) ? stem.toUpperCase() : null
 }

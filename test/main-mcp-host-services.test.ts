@@ -69,6 +69,8 @@ describe('framing services', () => {
     ['a pictures stem with a backslash', { kind: 'pictures', stem: '..\\up', format: 'webp' }],
     ['a pictures stem with a drive', { kind: 'pictures', stem: 'C:x', format: 'webp' }],
     ['a pictures stem with a stream', { kind: 'pictures', stem: 'shot:hidden', format: 'webp' }],
+    ['a pictures stem Windows keeps for a device', { kind: 'pictures', stem: 'NUL', format: 'webp' }],
+    ['a pictures stem that is a device name before a dot', { kind: 'pictures', stem: 'com1.shot', format: 'png' }],
     ['null', null]
   ])('refuses %s', async (_name, target) => {
     expect(await ask('mcp:resolve-outputs', [target])).toEqual({ ok: false, message: expect.stringMatching(/drawing page/) })
