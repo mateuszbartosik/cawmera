@@ -8,6 +8,11 @@ import { checkPixels, frameAndWrite, framedResult, loadStyle, pngBytes, type Fra
 import { ToolError } from '../src/renderer/src/mcp/tool-error'
 import { grabFrame, SOURCE_CAPTURE_CONSTRAINTS, stopStream } from '../src/renderer/src/platform/bridge'
 
+declare const process: {
+  on(event: 'unhandledRejection', listener: (reason: unknown) => void): void
+  off(event: 'unhandledRejection', listener: (reason: unknown) => void): void
+}
+
 vi.mock('../src/renderer/src/platform/bridge', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/renderer/src/platform/bridge')>()),
   grabFrame: vi.fn(),
@@ -349,20 +354,27 @@ describe('capture_screenshot', () => {
   })
 
   it('lets a capture that fails after the 30 s are up go quietly', async () => {
-    let failLate: (reason: unknown) => void = () => {}
-    getDisplayMedia.mockImplementation(() => {
-      calls.push('getDisplayMedia')
-      return new Promise((_, reject) => (failLate = reject))
-    })
-    const { host } = fakeHost()
-    let failure: unknown = null
-    captureScreenshot(request(), host).catch((caught: unknown) => (failure = caught))
-    await vi.advanceTimersByTimeAsync(30_000)
-    expect(failure).toStrictEqual(new ToolError('Windows didn’t start capturing Notes within 30 s. Try again in a moment.'))
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      let failLate: (reason: unknown) => void = () => {}
+      getDisplayMedia.mockImplementation(() => {
+        calls.push('getDisplayMedia')
+        return new Promise((_, reject) => (failLate = reject))
+      })
+      const { host } = fakeHost()
+      let failure: unknown = null
+      captureScreenshot(request(), host).catch((caught: unknown) => (failure = caught))
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(failure).toStrictEqual(new ToolError('Windows didn’t start capturing Notes within 30 s. Try again in a moment.'))
 
-    failLate(new DOMException('Could not start video source', 'NotReadableError'))
-    await vi.advanceTimersByTimeAsync(0)
-    expect(stopStream).not.toHaveBeenCalledWith(stream)
+      failLate(new DOMException('Could not start video source', 'NotReadableError'))
+      vi.useRealTimers()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
   })
 
   it('says a source Cawmera can’t arm can’t be captured, before opening it', async () => {

@@ -57,11 +57,11 @@ async function openStream(source: CaptureSource, cancelPressed: Promise<void>): 
   try {
     return await within(Promise.race([opening, cancelledWhileOpening]), OPEN_STREAM_TIMEOUT_MS, tooSlow)
   } catch (failure) {
-    if (!(failure instanceof ToolError)) {
-      throw new ToolError(`Couldn’t capture ${source.name}: ${reasonOf(failure)}. It may have closed; call list_capture_sources again.`)
+    if (failure instanceof ToolError) {
+      void opening.then(stopStream, () => {})
+      throw failure
     }
-    void opening.then(stopStream, () => {})
-    throw failure
+    throw new ToolError(`Couldn’t capture ${source.name}: ${reasonOf(failure)}. It may have closed; call list_capture_sources again.`)
   }
 }
 
