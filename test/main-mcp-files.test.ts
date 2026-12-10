@@ -99,7 +99,7 @@ describe('writing outputs', () => {
     expect(failure(await readImageFile('shots/a.png'))).toMatch(/absolute/)
   })
 
-  it.each(['NUL.webp', 'lpt1.png', 'Com9.png', 'aux .png', 'CONOUT$.png'])('refuses the output %s, a name Windows keeps for a device', async (name) => {
+  it.each(['NUL.webp', 'lpt1.png', 'Com9.png', 'aux .png', 'CONOUT$.png', 'conin$.png', 'COM0.png', 'lpt0.webp', 'COM¹.png', 'lpt³.webp'])('refuses the output %s, a name Windows keeps for a device', async (name) => {
     const dir = await tempDir()
     expect(failure(await resolveOutput({ kind: 'given', path: join(dir, name), role: 'output' }, dir))).toMatch(/device/)
   })
