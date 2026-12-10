@@ -54,11 +54,12 @@ describe('checkFrameImage', () => {
   it('refuses keys it doesn’t know inside size and crop, naming them', () => {
     expect(checkFrameImage({ image: 'C:\\a.png', size: { width: 800, height: 600, depth: 2 } })).toEqual({
       ok: false,
-      message: 'Unknown input: size.depth. size takes width, height.'
+      message:
+        'Unknown input: size.depth. size takes a preset name (Default 16:10, Article (OG), Wide 16:9, Square, Portrait 4:5) or { width, height } as whole pixels from 400 to 4000.'
     })
     expect(checkFrameImage({ image: 'C:\\a.png', crop: { x: 0, y: 0, w: 10, h: 10 } })).toEqual({
       ok: false,
-      message: 'Unknown input: crop.w, crop.h. crop takes x, y, width, height.'
+      message: 'Unknown input: crop.w, crop.h. crop takes whole pixels: x and y from 0, width and height from 1.'
     })
   })
 

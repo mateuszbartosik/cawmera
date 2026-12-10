@@ -41,21 +41,22 @@ const isWhole = (value: unknown, minimum: number, maximum = Infinity): value is 
   typeof value === 'number' && Number.isInteger(value) && value >= minimum && value <= maximum
 const isObject = (value: unknown): value is Arguments => typeof value === 'object' && value !== null && !Array.isArray(value)
 const keysBeyond = (value: Arguments, allowed: readonly string[]) => Object.keys(value).filter((key) => !allowed.includes(key))
-const unknownMessage = (names: string[], owner: string, allowed: readonly string[]) =>
-  `Unknown input: ${names.join(', ')}. ${owner} takes ${allowed.join(', ') || 'no inputs'}.`
+const unknownMessage = (names: string[], whatItTakes: string) => `Unknown input: ${names.join(', ')}. ${whatItTakes}`
 
 const FORMATS = Object.keys(FORMAT_LABEL) as ExportFormat[]
 const OUTPUT_EXTENSIONS = FORMATS.map((format) => `.${format}`)
+const WHAT_SIZE_TAKES = `size takes a preset name (${SIZE_PRESETS.map((candidate) => candidate.name).join(', ')}) or { width, height } as whole pixels from ${MIN_SIDE} to ${MAX_SIDE}.`
+const WHAT_CROP_TAKES = 'crop takes whole pixels: x and y from 0, width and height from 1.'
 
 function unknownInputs(tool: string, args: Arguments): Outcome<null> {
   const allowed = Object.keys(TOOLS.find((candidate) => candidate.name === tool)!.inputSchema.properties)
   const unknown = keysBeyond(args, allowed)
-  return unknown.length === 0 ? accept(null) : refuse(unknownMessage(unknown, tool, allowed))
+  return unknown.length === 0 ? accept(null) : refuse(unknownMessage(unknown, `${tool} takes ${allowed.join(', ') || 'no inputs'}.`))
 }
 
-function unknownPartsOf(input: string, value: Arguments, allowed: readonly string[]): Outcome<null> {
+function unknownPartsOf(input: string, value: Arguments, allowed: readonly string[], whatItTakes: string): Outcome<null> {
   const unknown = keysBeyond(value, allowed)
-  return unknown.length === 0 ? accept(null) : refuse(unknownMessage(unknown.map((key) => `${input}.${key}`), input, allowed))
+  return unknown.length === 0 ? accept(null) : refuse(unknownMessage(unknown.map((key) => `${input}.${key}`), whatItTakes))
 }
 
 function pathEnding(args: Arguments, name: string, extensions: string[]): Outcome<string | null> {
@@ -86,24 +87,24 @@ function sizeFrom(args: Arguments): Outcome<Size> {
   const preset = typeof value === 'string' ? SIZE_PRESETS.find((candidate) => candidate.name === value) : undefined
   if (preset) return accept({ width: preset.width, height: preset.height })
   if (isObject(value)) {
-    const unknown = unknownPartsOf('size', value, ['width', 'height'])
+    const unknown = unknownPartsOf('size', value, ['width', 'height'], WHAT_SIZE_TAKES)
     if (!unknown.ok) return unknown
     if (isWhole(value.width, MIN_SIDE, MAX_SIDE) && isWhole(value.height, MIN_SIDE, MAX_SIDE)) return accept({ width: value.width, height: value.height })
   }
-  return refuse(`size takes a preset name (${SIZE_PRESETS.map((candidate) => candidate.name).join(', ')}) or { width, height } as whole pixels from ${MIN_SIDE} to ${MAX_SIDE}.`)
+  return refuse(WHAT_SIZE_TAKES)
 }
 
 function cropFrom(args: Arguments): Outcome<Rect | null> {
   const value = args.crop
   if (value === undefined) return accept(null)
   if (isObject(value)) {
-    const unknown = unknownPartsOf('crop', value, ['x', 'y', 'width', 'height'])
+    const unknown = unknownPartsOf('crop', value, ['x', 'y', 'width', 'height'], WHAT_CROP_TAKES)
     if (!unknown.ok) return unknown
     if (isWhole(value.x, 0) && isWhole(value.y, 0) && isWhole(value.width, 1) && isWhole(value.height, 1)) {
       return accept({ x: value.x, y: value.y, w: value.width, h: value.height })
     }
   }
-  return refuse('crop takes whole pixels: x and y from 0, width and height from 1.')
+  return refuse(WHAT_CROP_TAKES)
 }
 
 function edgeFrom(args: Arguments): Outcome<Edge | null> {
