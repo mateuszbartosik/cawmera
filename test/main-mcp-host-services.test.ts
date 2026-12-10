@@ -21,6 +21,7 @@ vi.mock('electron', () => ({
 }))
 
 const { registerCaptureServices, registerFramingServices } = await import('../src/main/mcp/host-services')
+const { createFileWriter } = await import('../src/main/mcp/files')
 
 const page = { id: 1 } as unknown as Electron.WebContents
 const stranger = { id: 2 } as unknown as Electron.WebContents
@@ -30,7 +31,7 @@ let dir = ''
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'cawmera-services-'))
   state.pictures = dir
-  registerFramingServices(page)
+  registerFramingServices(page, createFileWriter())
 })
 afterAll(() => rm(dir, { recursive: true, force: true }))
 

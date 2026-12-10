@@ -3,7 +3,7 @@ import { basename } from 'node:path'
 import type { Outcome, OutputTarget } from '../../shared/mcp'
 import type { CaptureSource, CountdownRequest, ImageFormat } from '../../shared/types'
 import type { Countdown } from '../countdown'
-import { readImageFile, readStyleFile, resolveOutput, writeNewFile } from './files'
+import { readImageFile, readStyleFile, resolveOutput, type FileWriter } from './files'
 
 export interface CaptureServices {
   listSources(): Promise<CaptureSource[]>
@@ -52,12 +52,12 @@ async function resolveOutputs(targets: unknown): Promise<Outcome<string[]>> {
   return { ok: true, value: paths }
 }
 
-async function writeImage(target: unknown, bytes: unknown): Promise<Outcome<string>> {
+async function writeImage(target: unknown, bytes: unknown, writer: FileWriter): Promise<Outcome<string>> {
   const checked = checkedTarget(target)
   if (!checked) return UNKNOWN_TARGET
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) return NO_IMAGE_BYTES
   const output = await resolveOutput(checked, picturesFolder())
-  return output.ok ? writeNewFile(output.value, bytes) : output
+  return output.ok ? writer.writeNewFile(output.value, bytes) : output
 }
 
 function answerPage(page: Electron.WebContents, channel: string, answer: (...args: unknown[]) => unknown): void {
@@ -67,11 +67,11 @@ function answerPage(page: Electron.WebContents, channel: string, answer: (...arg
   })
 }
 
-export function registerFramingServices(page: Electron.WebContents): void {
+export function registerFramingServices(page: Electron.WebContents, writer: FileWriter): void {
   answerPage(page, 'mcp:read-image', (path) => readImageFile(path))
   answerPage(page, 'mcp:read-style', (path) => readStyleFile(path))
   answerPage(page, 'mcp:resolve-outputs', (targets) => resolveOutputs(targets))
-  answerPage(page, 'mcp:write-image', (target, bytes) => writeImage(target, bytes))
+  answerPage(page, 'mcp:write-image', (target, bytes) => writeImage(target, bytes, writer))
   answerPage(page, 'mcp:main-display-scaling', () => screen.getPrimaryDisplay().scaleFactor)
 }
 

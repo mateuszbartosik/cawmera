@@ -159,3 +159,29 @@ export async function writeNewFile(output: { path: string; numbered: boolean }, 
   }
   return refuse(output.numbered ? `Couldn’t find a free name for ${output.path}: -2 to -${HIGHEST_NUMBER} are all taken.` : alreadyExists(output.path))
 }
+
+export interface FileWriter {
+  writeNewFile(output: { path: string; numbered: boolean }, bytes: Uint8Array): Promise<Outcome<string>>
+  finishWriting(): Promise<void>
+}
+
+export function createFileWriter(): FileWriter {
+  const writing = new Set<Promise<Outcome<string>>>()
+  let finishing = false
+  return {
+    async writeNewFile(output, bytes) {
+      if (finishing) return refuse(`Cawmera is quitting, so it didn’t write ${output.path}.`)
+      const write = writeNewFile(output, bytes)
+      writing.add(write)
+      try {
+        return await write
+      } finally {
+        writing.delete(write)
+      }
+    },
+    async finishWriting() {
+      finishing = true
+      await Promise.allSettled(writing)
+    }
+  }
+}
