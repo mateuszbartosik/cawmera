@@ -10,12 +10,12 @@ const JPEG_END_OF_IMAGE = 0xd9
 const JPEG_START_OF_SCAN = 0xda
 
 const textAt = (bytes: Uint8Array, at: number, length: number) => String.fromCharCode(...bytes.subarray(at, at + length))
-const bytesAt = (bytes: Uint8Array, at: number, expected: readonly number[]) =>
+const hasBytesAt = (bytes: Uint8Array, at: number, expected: readonly number[]) =>
   bytes.length >= at + expected.length && expected.every((byte, index) => bytes[at + index] === byte)
 const uint24At = (bytes: Uint8Array, at: number) => bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16)
 
 const pngSize: HeaderReader = (bytes, view) => {
-  if (bytes.length < 24 || !bytesAt(bytes, 0, PNG_SIGNATURE) || textAt(bytes, 12, 4) !== 'IHDR') return null
+  if (bytes.length < 24 || !hasBytesAt(bytes, 0, PNG_SIGNATURE) || textAt(bytes, 12, 4) !== 'IHDR') return null
   return { width: view.getUint32(16), height: view.getUint32(20) }
 }
 
@@ -43,7 +43,7 @@ const webpSize: HeaderReader = (bytes, view) => {
   if (bytes.length < 16 || textAt(bytes, 0, 4) !== 'RIFF' || textAt(bytes, 8, 4) !== 'WEBP') return null
   switch (textAt(bytes, 12, 4)) {
     case 'VP8 ':
-      if (bytes.length < 30 || !bytesAt(bytes, 23, VP8_START_CODE)) return null
+      if (bytes.length < 30 || !hasBytesAt(bytes, 23, VP8_START_CODE)) return null
       return { width: view.getUint16(26, true) & 0x3fff, height: view.getUint16(28, true) & 0x3fff }
     case 'VP8L': {
       if (bytes.length < 25 || bytes[20] !== 0x2f) return null

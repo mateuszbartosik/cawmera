@@ -161,27 +161,27 @@ export async function writeNewFile(output: { path: string; numbered: boolean }, 
 }
 
 export interface FileWriter {
-  writeNewFile(output: { path: string; numbered: boolean }, bytes: Uint8Array): Promise<Outcome<string>>
+  write(output: { path: string; numbered: boolean }, bytes: Uint8Array): Promise<Outcome<string>>
   finishWriting(): Promise<void>
 }
 
 export function createFileWriter(): FileWriter {
-  const writing = new Set<Promise<Outcome<string>>>()
+  const unfinished = new Set<Promise<Outcome<string>>>()
   let finishing = false
   return {
-    async writeNewFile(output, bytes) {
+    async write(output, bytes) {
       if (finishing) return refuse(`Cawmera is quitting, so it didn’t write ${output.path}.`)
-      const write = writeNewFile(output, bytes)
-      writing.add(write)
+      const writing = writeNewFile(output, bytes)
+      unfinished.add(writing)
       try {
-        return await write
+        return await writing
       } finally {
-        writing.delete(write)
+        unfinished.delete(writing)
       }
     },
     async finishWriting() {
       finishing = true
-      await Promise.allSettled(writing)
+      await Promise.allSettled(unfinished)
     }
   }
 }

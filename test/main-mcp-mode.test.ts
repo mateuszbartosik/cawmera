@@ -9,12 +9,16 @@ const state = vi.hoisted(() => ({
   temp: '',
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
   stdin: null as EventEmitter | null,
+  requestDisplayMedia: null as ((request: unknown, grant: (streams: unknown) => void) => void) | null,
   writeStarted: () => {},
   writeMayFinish: Promise.resolve()
 }))
 
 const electron = vi.hoisted(() => ({
   exit: vi.fn(),
+  getSources: vi.fn(async ({ types }: { types: string[] }) =>
+    types.includes('window') ? [{ id: 'window:42:0', name: 'Notes', display_id: '', thumbnail: { isEmpty: () => true }, appIcon: null }] : []
+  ),
   page: {
     webContents: { send: () => {} },
     mediaSourceId: 'window:1:0',
@@ -35,14 +39,18 @@ vi.mock('electron', () => ({
     exit: electron.exit
   },
   BrowserWindow: class {},
-  desktopCapturer: { getSources: async () => [] },
+  desktopCapturer: { getSources: electron.getSources },
   ipcMain: {
     handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => state.handlers.set(channel, handler),
     on: () => {}
   },
   nativeTheme: {},
   screen: { getPrimaryDisplay: () => ({ scaleFactor: 1 }), getAllDisplays: () => [] },
-  session: { defaultSession: { setDisplayMediaRequestHandler: () => {} } }
+  session: {
+    defaultSession: {
+      setDisplayMediaRequestHandler: (handler: typeof state.requestDisplayMedia) => (state.requestDisplayMedia = handler)
+    }
+  }
 }))
 
 vi.mock('node:net', async () => {
@@ -169,5 +177,18 @@ describe('leaving MCP mode', () => {
     const { output, writing } = askToWrite('late.webp')
     expect(await writing).toEqual({ ok: false, message: `Cawmera is quitting, so it didn’t write ${output}.` })
     expect(existsSync(output)).toBe(false)
+  })
+})
+
+describe('capturing in MCP mode', () => {
+  it('hands Chromium the window the page listed, without listing windows again', async () => {
+    await startServer()
+    expect(await askAsPage('mcp:list-sources')).toMatchObject([{ id: 'window:42:0', name: 'Notes' }])
+    expect(await askAsPage('mcp:prepare-capture', 'window:42:0')).toBe(true)
+    const listingsBeforeCapture = electron.getSources.mock.calls.length
+
+    const granted = await new Promise((grant) => state.requestDisplayMedia!({}, grant))
+    expect(granted).toEqual({ video: { id: 'window:42:0', name: 'Notes' } })
+    expect(electron.getSources).toHaveBeenCalledTimes(listingsBeforeCapture)
   })
 })

@@ -61,6 +61,13 @@ describe('frame_image’s size limit', () => {
     expect(createImageBitmap).not.toHaveBeenCalled()
   })
 
+  it('still refuses an image that decodes to over 60 megapixels when its header said less', async () => {
+    await expect(frameImage(request, hostReading(pngHeader(100, 100)))).rejects.toStrictEqual(
+      new ToolError(`${IMAGE} is 10000 × 10000 pixels, over Cawmera’s limit of 60 megapixels.`)
+    )
+    expect(createImageBitmap).toHaveBeenCalledOnce()
+  })
+
   it('decodes an image of exactly 60 megapixels', async () => {
     createImageBitmap.mockRejectedValueOnce(new DOMException('The source image could not be decoded.', 'InvalidStateError'))
     await expect(frameImage(request, hostReading(pngHeader(7500, 8000)))).rejects.toStrictEqual(

@@ -34,14 +34,18 @@ interface GifFrame {
   width: number
   height: number
 }
-const gif = (screen: { width: number; height: number }, frame: GifFrame, colourTableEntries = 0) =>
+const GIF_GRAPHIC_CONTROL = [0x21, 0xf9, 0x04, 0, 0, 0, 0, 0x00]
+const GIF_LOOP_FOREVER = [0x21, 0xff, 0x0b, ...ascii('NETSCAPE2.0'), 0x03, 0x01, 0x00, 0x00, 0x00]
+const GIF_COMMENT_OF_300_BYTES = [0x21, 0xfe, 0xff, ...new Array<number>(255).fill(0x2c), 0x2d, ...new Array<number>(45).fill(0x21), 0x00]
+
+const gif = (screen: { width: number; height: number }, frame: GifFrame, colourTableEntries = 0, extensions = [GIF_GRAPHIC_CONTROL]) =>
   bytes(
     ascii('GIF89a'),
     u16le(screen.width),
     u16le(screen.height),
     [colourTableEntries > 0 ? 0x80 | (Math.log2(colourTableEntries) - 1) : 0, 0, 0],
     zeros(colourTableEntries * 3),
-    [0x21, 0xf9, 0x04, 0, 0, 0, 0, 0x00],
+    ...extensions,
     [0x2c, ...u16le(frame.left), ...u16le(frame.top), ...u16le(frame.width), ...u16le(frame.height), 0],
     [0x02, 0x02, 0x44, 0x01, 0x00, 0x3b]
   )
@@ -68,6 +72,11 @@ describe('reading an image’s size from its header', () => {
       'a GIF whose first frame reaches past its screen',
       gif({ width: 100, height: 100 }, { left: 10, top: 20, width: 9000, height: 8000 }),
       { width: 9010, height: 8020 }
+    ],
+    [
+      'an animated GIF with a loop block and a 300-byte comment before its first frame',
+      gif({ width: 480, height: 270 }, { left: 0, top: 0, width: 480, height: 270 }, 2, [GIF_LOOP_FOREVER, GIF_COMMENT_OF_300_BYTES, GIF_GRAPHIC_CONTROL]),
+      { width: 480, height: 270 }
     ],
     ['a BMP', bmp(640, 480), { width: 640, height: 480 }],
     ['a top-down BMP', bmp(640, -480), { width: 640, height: 480 }],

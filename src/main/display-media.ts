@@ -6,12 +6,12 @@ export interface DisplayMediaArming {
 }
 
 export function handleDisplayMediaRequests(target: Electron.Session): DisplayMediaArming {
-  let armedSource: (() => Promise<Electron.Video | undefined>) | null = null
+  let findArmed: (() => Promise<Electron.Video | undefined>) | null = null
   target.setDisplayMediaRequestHandler(
     async (_request, callback) => {
-      const findSource = armedSource
-      armedSource = null
-      const source = findSource ? await findSource() : undefined
+      const find = findArmed
+      findArmed = null
+      const source = find ? await find() : undefined
       callback(source ? { video: source } : null)
     },
     { useSystemPicker: false }
@@ -19,11 +19,11 @@ export function handleDisplayMediaRequests(target: Electron.Session): DisplayMed
   return {
     armById: (sourceId) => {
       if (typeof sourceId !== 'string' || !/^(screen|window):/.test(sourceId)) return false
-      armedSource = () => findArmedSource(sourceId)
+      findArmed = () => findArmedSource(sourceId)
       return true
     },
     armListed: ({ id, name }) => {
-      armedSource = async () => ({ id, name })
+      findArmed = async () => ({ id, name })
     }
   }
 }

@@ -20,10 +20,10 @@ export interface FramedImage {
   preview: string
 }
 
-export function checkPixels(picture: Size, label: string): void {
-  if (picture.width * picture.height <= MAX_SOURCE_PIXELS) return
+export function checkPixels(size: Size, label: string): void {
+  if (size.width * size.height <= MAX_SOURCE_PIXELS) return
   throw new ToolError(
-    `${label} is ${picture.width} × ${picture.height} pixels, over Cawmera’s limit of ${MAX_SOURCE_PIXELS / 1_000_000} megapixels.`
+    `${label} is ${size.width} × ${size.height} pixels, over Cawmera’s limit of ${MAX_SOURCE_PIXELS / 1_000_000} megapixels.`
   )
 }
 

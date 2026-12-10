@@ -57,7 +57,7 @@ async function writeImage(target: unknown, bytes: unknown, writer: FileWriter): 
   if (!checked) return UNKNOWN_TARGET
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) return NO_IMAGE_BYTES
   const output = await resolveOutput(checked, picturesFolder())
-  return output.ok ? writer.writeNewFile(output.value, bytes) : output
+  return output.ok ? writer.write(output.value, bytes) : output
 }
 
 function answerPage(page: Electron.WebContents, channel: string, answer: (...args: unknown[]) => unknown): void {
