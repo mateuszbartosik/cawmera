@@ -103,11 +103,12 @@ function reportStdoutIsMcpOnly(servers) {
   const startupBlankLines = servers.map((server) => blankLinesAtStart(server.stdoutLines))
   const linesAfterStartup = servers.flatMap((server, at) => server.stdoutLines.slice(startupBlankLines[at]))
   const unfinishedLines = servers.map((server) => server.unfinishedLine()).filter((line) => line !== '')
-  const strayLines = [...linesAfterStartup.filter((line) => !isJsonRpc(line)), ...unfinishedLines]
+  const strayLines = linesAfterStartup.filter((line) => !isJsonRpc(line))
+  const nothingSaid = linesAfterStartup.length === 0 && unfinishedLines.length === 0
   report(
-    linesAfterStartup.length > 0 && strayLines.length === 0,
+    linesAfterStartup.length > 0 && strayLines.length === 0 && unfinishedLines.length === 0,
     'every line on stdout after Electron’s startup, until the server exits, is a whole JSON-RPC 2.0 message',
-    linesAfterStartup.length === 0 ? 'no messages on stdout' : JSON.stringify(strayLines)
+    nothingSaid ? 'no messages on stdout' : JSON.stringify({ strayLines, unfinishedLines })
   )
   const blankLines = startupBlankLines.reduce((sum, count) => sum + count, 0)
   if (blankLines > 0) console.log(`# note: ${blankLines} blank line(s) on stdout from Electron’s startup, before the first message`)
@@ -307,8 +308,11 @@ async function frameStage(scratch) {
     report(succeeded(styled) && existsSync(styledPath), 'a style file {"glow":"#FF0000"} frames without error', textOf(styled))
 
     server.closeStdin()
-    await withTimeout(server.exited, 10000, 'exit after stdin closed')
-    reportStdoutIsMcpOnly([server])
+    try {
+      await withTimeout(server.exited, 10000, 'exit after stdin closed')
+    } finally {
+      reportStdoutIsMcpOnly([server])
+    }
   } catch (failure) {
     report(false, 'frame stage ran to the end', `${failure.message}; stderr: ${server.stderr()}`)
   } finally {
@@ -360,7 +364,7 @@ function unfilteredRow(filter, line, previous, channels) {
 function pngPixels(bytes) {
   const size = pngSize(bytes)
   const channels = CHANNELS_BY_COLOUR_TYPE[bytes[25]]
-  if (!size || bytes[24] !== 8 || !channels || bytes[28] !== 0) return null
+  if (!size || size.width === 0 || size.height === 0 || bytes[24] !== 8 || !channels || bytes[28] !== 0) return null
   const compressed = []
   for (let at = 8; at + 12 <= bytes.length; at += 12 + bytes.readUInt32BE(at)) {
     if (bytes.toString('latin1', at + 4, at + 8) === 'IDAT') compressed.push(bytes.subarray(at + 8, at + 8 + bytes.readUInt32BE(at)))
@@ -383,6 +387,7 @@ function pngPixels(bytes) {
     rows.push(row)
   }
   const pixelAt = (x, y) => {
+    if (x < 0 || y < 0 || x >= size.width || y >= size.height) return null
     const at = x * channels
     const [red, green, blue, alpha = 255] = rows[y].subarray(at, at + channels)
     return [red, green, blue, alpha]
@@ -490,7 +495,7 @@ async function captureStage(scratch) {
       JSON.stringify(size)
     )
     const originalPixels = originalBytes && pngPixels(originalBytes)
-    const centre = originalPixels && originalPixels.pixelAt(Math.floor(originalPixels.width / 2), Math.floor(originalPixels.height / 2)).slice(0, 3)
+    const centre = originalPixels?.pixelAt(Math.floor(originalPixels.width / 2), Math.floor(originalPixels.height / 2))?.slice(0, 3)
     report(
       Array.isArray(centre) && isNear(centre, TEST_WINDOW.fill),
       `the original’s centre pixel is within ${COLOUR_TOLERANCE} of #3A7BD5 on each channel`,
@@ -528,8 +533,11 @@ async function captureStage(scratch) {
     if (hiddenRefused) console.log('# windowsHide: the countdown couldn’t show, so the server didn’t capture')
 
     for (const started of servers) started.closeStdin()
-    await withTimeout(Promise.all(servers.map((started) => started.exited)), CAPTURE_SERVERS_EXIT_LIMIT_MS, 'exit after stdin closed')
-    reportStdoutIsMcpOnly(servers)
+    try {
+      await withTimeout(Promise.all(servers.map((started) => started.exited)), CAPTURE_SERVERS_EXIT_LIMIT_MS, 'exit after stdin closed')
+    } finally {
+      reportStdoutIsMcpOnly(servers)
+    }
   } catch (failure) {
     report(false, 'capture stage ran to the end', `${failure.message}; stderr: ${servers.map((started) => started.stderr()).join('\n')}`)
   } finally {
