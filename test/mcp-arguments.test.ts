@@ -42,8 +42,6 @@ describe('checkFrameImage', () => {
     [{ output: 'D:\\x.jpg' }, /\.webp or \.png/],
     [{ crop: { x: -1, y: 0, width: 10, height: 10 } }, /crop/],
     [{ crop: { x: 0, y: 0, width: 10.5, height: 10 } }, /crop/],
-    [{ size: { width: 800, height: 600, depth: 2 } }, /size/],
-    [{ crop: { x: 0, y: 0, width: 10, height: 10, rotate: 90 } }, /crop/],
     [{ style: 'D:\\s.txt' }, /style/]
   ])('refuses %j', (extra, message) => {
     expect(checkFrameImage({ image: 'C:\\a.png', ...extra })).toEqual({ ok: false, message: expect.stringMatching(message) })
@@ -51,6 +49,17 @@ describe('checkFrameImage', () => {
 
   it('refuses inputs it doesn’t know, naming them', () => {
     expect(checkFrameImage({ image: 'C:\\a.png', angle: 90 })).toEqual({ ok: false, message: expect.stringMatching(/Unknown input: angle/) })
+  })
+
+  it('refuses keys it doesn’t know inside size and crop, naming them', () => {
+    expect(checkFrameImage({ image: 'C:\\a.png', size: { width: 800, height: 600, depth: 2 } })).toEqual({
+      ok: false,
+      message: 'Unknown input: size.depth. size takes width, height.'
+    })
+    expect(checkFrameImage({ image: 'C:\\a.png', crop: { x: 0, y: 0, w: 10, h: 10 } })).toEqual({
+      ok: false,
+      message: 'Unknown input: crop.w, crop.h. crop takes x, y, width, height.'
+    })
   })
 
   it('needs an image to frame and a source to capture', () => {
