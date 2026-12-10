@@ -23,8 +23,8 @@ const electron = vi.hoisted(() => ({
     webContents: { send: () => {} },
     mediaSourceId: 'window:1:0',
     onGone: vi.fn(),
-    listTools: async () => [],
-    callTool: async () => ({ content: [] }),
+    listTools: vi.fn(async (): Promise<{ name: string }[]> => []),
+    callTool: vi.fn(async (): Promise<unknown> => ({ content: [] })),
     cancelRunningCall: () => {}
   }
 }))
@@ -174,6 +174,32 @@ describe('leaving MCP mode', () => {
     await writing
     await nextTurn()
     expect(electron.exit).toHaveBeenCalledExactlyOnceWith(1)
+  })
+
+  it('answers a call in flight with an error when its input closes, and exits once that answer is out', async () => {
+    const answers: string[] = []
+    const answersFlushed: (() => void)[] = []
+    vi.spyOn(process.stdout, 'write').mockImplementation(((answer: string, flushed: () => void) => {
+      answers.push(answer)
+      answersFlushed.push(flushed)
+      return true
+    }) as typeof process.stdout.write)
+    electron.page.listTools.mockResolvedValueOnce([{ name: 'frame_image' }])
+    electron.page.callTool.mockReturnValueOnce(new Promise(() => {}))
+    await startServer()
+    state.stdin!.emit('data', Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'frame_image' } }) + '\n'))
+    await vi.waitFor(() => expect(electron.page.callTool).toHaveBeenCalledOnce())
+
+    state.stdin!.emit('end')
+    await nextTurn()
+    expect(answers.map((answer) => JSON.parse(answer))).toEqual([
+      { jsonrpc: '2.0', id: 7, result: { content: [{ type: 'text', text: 'Cawmera is quitting, so it stopped frame_image.' }], isError: true } }
+    ])
+    expect(electron.exit).not.toHaveBeenCalled()
+
+    answersFlushed.forEach((flushed) => flushed())
+    await nextTurn()
+    expect(electron.exit).toHaveBeenCalledExactlyOnceWith(0)
   })
 
   it('refuses a write asked for after its input closed, and writes nothing', async () => {

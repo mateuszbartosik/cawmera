@@ -44,10 +44,11 @@ function messageOf(failure: unknown): string {
 export function createMcpServer(
   info: ServerInfo,
   tools: ToolHost,
-  send: (message: string) => void
+  send: (message: string) => void,
+  quitting: AbortSignal
 ): { receive(line: string): Promise<void> } {
   const waiting: QueuedCall[] = []
-  let running: { id: RequestId; cancelled: boolean } | null = null
+  let running: { id: RequestId; name: string; cancelled: boolean } | null = null
   let listedTools: Promise<ToolDefinition[]> | null = null
 
   const reply = (id: RequestId | null, body: { result: unknown } | { error: { code: number; message: string } }): void => {
@@ -55,6 +56,7 @@ export function createMcpServer(
   }
   const succeed = (id: RequestId, result: unknown): void => reply(id, { result })
   const fail = (id: RequestId | null, code: number, message: string): void => reply(id, { error: { code, message } })
+  const failCall = (id: RequestId, text: string): void => succeed(id, { content: [{ type: 'text', text }], isError: true })
 
   const listOnce = (): Promise<ToolDefinition[]> => {
     if (!listedTools) {
@@ -70,16 +72,13 @@ export function createMcpServer(
     if (running) return
     const call = waiting.shift()
     if (!call) return
-    const current = { id: call.id, cancelled: false }
+    const current = { id: call.id, name: call.name, cancelled: false }
     running = current
     try {
       const result = await tools.callTool(call.name, call.args)
       if (!current.cancelled) succeed(call.id, result)
     } catch (failure) {
-      if (!current.cancelled) {
-        const text = `Cawmera couldn’t run ${call.name}: ${messageOf(failure)}`
-        succeed(call.id, { content: [{ type: 'text', text }], isError: true })
-      }
+      if (!current.cancelled) failCall(call.id, `Cawmera couldn’t run ${call.name}: ${messageOf(failure)}`)
     }
     running = null
     call.finish()
@@ -99,6 +98,7 @@ export function createMcpServer(
       return fail(id, INTERNAL_ERROR, messageOf(failure))
     }
     if (!listed.some((tool) => tool.name === name)) return fail(id, INVALID_PARAMS, `There’s no tool named ${name}.`)
+    if (quitting.aborted) return failCall(id, `Cawmera is quitting, so it didn’t run ${name}.`)
 
     await new Promise<void>((finish) => {
       waiting.push({ id, name, args: args ?? {}, finish })
@@ -117,6 +117,17 @@ export function createMcpServer(
       tools.cancelRunningCall()
     }
   }
+
+  quitting.addEventListener('abort', () => {
+    if (running && !running.cancelled) {
+      running.cancelled = true
+      failCall(running.id, `Cawmera is quitting, so it stopped ${running.name}.`)
+    }
+    for (const call of waiting.splice(0)) {
+      failCall(call.id, `Cawmera is quitting, so it didn’t run ${call.name}.`)
+      call.finish()
+    }
+  })
 
   const handleRequest = async (id: RequestId, method: string, params: unknown): Promise<void> => {
     switch (method) {

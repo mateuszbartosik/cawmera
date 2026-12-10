@@ -75,13 +75,13 @@ export function startMcpMode(): void {
   }
 
   const writer = createFileWriter()
-  let leaving = false
+  const quitting = new AbortController()
   const leave = (code: number, ...why: unknown[]): void => {
-    if (leaving) return
-    leaving = true
+    if (quitting.signal.aborted) return
     if (why.length > 0) console.error(...why)
+    quitting.abort()
     const filesWritten = writer.finishWriting()
-    setImmediate(() => void Promise.all([lastMessageFlushed, filesWritten]).then(() => app.exit(code)))
+    setImmediate(() => void filesWritten.then(() => lastMessageFlushed).then(() => app.exit(code)))
   }
 
   const clientInput = openClientPipe()
@@ -96,7 +96,7 @@ export function startMcpMode(): void {
     (failure) => leave(1, 'Cawmera couldn’t open its drawing page:', failure)
   )
 
-  const server = createMcpServer({ name: 'cawmera', title: 'Cawmera', version: app.getVersion() }, toolsOnPage(page), send)
+  const server = createMcpServer({ name: 'cawmera', title: 'Cawmera', version: app.getVersion() }, toolsOnPage(page), send, quitting.signal)
   const lines = createLineReader((line) => void server.receive(line))
 
   process.stdout.on('error', () => leave(0))
