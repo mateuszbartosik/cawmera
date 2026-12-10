@@ -46,6 +46,7 @@ export function createMcpServer(
   tools: ToolHost,
   send: (message: string) => void
 ): { receive(line: string): Promise<void> } {
+  const arriving = new Set<{ id: RequestId; cancelled: boolean }>()
   const waiting: QueuedCall[] = []
   let running: { id: RequestId; cancelled: boolean } | null = null
   let listedTools: Promise<ToolDefinition[]> | null = null
@@ -92,12 +93,18 @@ export function createMcpServer(
     const args = (params as Record<string, unknown>).arguments
     if (args !== undefined && !isPlainObject(args)) return fail(id, INVALID_PARAMS, `The arguments for ${name} must be an object.`)
 
+    const arrival = { id, cancelled: false }
+    arriving.add(arrival)
     let listed: ToolDefinition[]
     try {
       listed = await listOnce()
     } catch (failure) {
-      return fail(id, INTERNAL_ERROR, messageOf(failure))
+      if (!arrival.cancelled) fail(id, INTERNAL_ERROR, messageOf(failure))
+      return
+    } finally {
+      arriving.delete(arrival)
     }
+    if (arrival.cancelled) return
     if (!listed.some((tool) => tool.name === name)) return fail(id, INVALID_PARAMS, `There’s no tool named ${name}.`)
 
     await new Promise<void>((finish) => {
@@ -108,6 +115,7 @@ export function createMcpServer(
 
   const handleCancelled = (params: unknown): void => {
     const requestId = isPlainObject(params) ? params.requestId : undefined
+    for (const call of arriving) if (call.id === requestId) call.cancelled = true
     const queuedAt = waiting.findIndex((call) => call.id === requestId)
     if (queuedAt !== -1) {
       const [dropped] = waiting.splice(queuedAt, 1)
