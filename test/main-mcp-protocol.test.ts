@@ -34,6 +34,7 @@ describe('MCP protocol', () => {
   let raw: string[]
   let host: { listTools: ToolHost['listTools']; callTool: Mock<ToolHost['callTool']>; cancelRunningCall: Mock<ToolHost['cancelRunningCall']> }
   let server: ReturnType<typeof createMcpServer>
+  let quitting: AbortController
 
   beforeEach(() => {
     raw = []
@@ -45,7 +46,8 @@ describe('MCP protocol', () => {
     const send = (message: string): void => {
       raw.push(message)
     }
-    server = createMcpServer(info, host, send)
+    quitting = new AbortController()
+    server = createMcpServer(info, host, send, quitting.signal)
   })
 
   const parsed = (): unknown[] => raw.map((message) => JSON.parse(message))
@@ -184,6 +186,44 @@ describe('MCP protocol', () => {
     expect(raw).toEqual([])
     await server.receive(request(2, 'ping'))
     expect(parsed()).toEqual([{ jsonrpc: '2.0', id: 2, result: {} }])
+  })
+
+  it('answers the running call and the waiting ones with an error when it quits, and drops the late result', async () => {
+    const running = deferred<ToolResult>()
+    host.callTool.mockImplementationOnce(() => running.promise)
+    const one = server.receive(request(1, 'tools/call', { name: 'frame_image' }))
+    const two = server.receive(request(2, 'tools/call', { name: 'frame_image' }))
+    await vi.waitFor(() => expect(host.callTool).toHaveBeenCalledTimes(1))
+    quitting.abort()
+    expect(parsed()).toEqual([
+      { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'Cawmera is quitting, so it stopped frame_image.' }], isError: true } },
+      { jsonrpc: '2.0', id: 2, result: { content: [{ type: 'text', text: 'Cawmera is quitting, so it didn’t run frame_image.' }], isError: true } }
+    ])
+    running.resolve(DONE)
+    await Promise.all([one, two])
+    expect(raw).toHaveLength(2)
+    expect(host.callTool).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers a call that comes after it quits with an error, without running it', async () => {
+    quitting.abort()
+    await server.receive(request(1, 'tools/call', { name: 'frame_image' }))
+    expect(parsed()).toEqual([
+      { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'Cawmera is quitting, so it didn’t run frame_image.' }], isError: true } }
+    ])
+    expect(host.callTool).not.toHaveBeenCalled()
+  })
+
+  it('still sends nothing for a running call the client cancelled, when it quits', async () => {
+    const running = deferred<ToolResult>()
+    host.callTool.mockImplementationOnce(() => running.promise)
+    const call = server.receive(request(1, 'tools/call', { name: 'frame_image' }))
+    await vi.waitFor(() => expect(host.callTool).toHaveBeenCalledTimes(1))
+    await server.receive(notification('notifications/cancelled', { requestId: 1 }))
+    quitting.abort()
+    running.resolve(DONE)
+    await call
+    expect(raw).toEqual([])
   })
 
   it('answers a line that isn’t JSON with -32700, and one that isn’t a request with -32600, then keeps going', async () => {

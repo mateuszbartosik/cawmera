@@ -21,6 +21,7 @@ vi.mock('electron', () => ({
 }))
 
 const { registerCaptureServices, registerFramingServices } = await import('../src/main/mcp/host-services')
+const { createFileWriter } = await import('../src/main/mcp/files')
 
 const page = { id: 1 } as unknown as Electron.WebContents
 const stranger = { id: 2 } as unknown as Electron.WebContents
@@ -30,7 +31,7 @@ let dir = ''
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'cawmera-services-'))
   state.pictures = dir
-  registerFramingServices(page)
+  registerFramingServices(page, createFileWriter())
 })
 afterAll(() => rm(dir, { recursive: true, force: true }))
 
@@ -121,7 +122,7 @@ describe('framing services', () => {
 describe('capture services', () => {
   const notes: CaptureSource = { id: 'window:42:0', name: 'Notes', kind: 'window', thumbnail: '', appIcon: null, scaleFactor: 1, displayId: null }
   const countdown = { show: vi.fn(async () => true), tick: vi.fn(), hide: vi.fn(async () => {}), close: vi.fn() }
-  const capture = { listSources: vi.fn(async () => [notes]), arm: vi.fn((sourceId: unknown) => sourceId === notes.id), countdown }
+  const capture = { listSources: vi.fn(async () => [notes]), arm: vi.fn(), countdown }
   const tick = (sender: Electron.WebContents, remaining: unknown) => state.listeners.get('mcp:countdown-tick')!({ sender }, remaining)
 
   beforeAll(() => registerCaptureServices(page, capture))
@@ -142,13 +143,21 @@ describe('capture services', () => {
     expect(countdown.tick).toHaveBeenCalledWith(2)
   })
 
-  it('lists sources, arms the one asked for and hides the countdown for the page', async () => {
+  it('lists sources, arms the listed one asked for, and hides the countdown for the page', async () => {
     expect(await ask('mcp:list-sources')).toEqual([notes])
     expect(await ask('mcp:prepare-capture', 'window:42:0')).toBe(true)
     expect(await ask('mcp:prepare-capture', 'C:\\Windows')).toBe(false)
-    expect(capture.arm.mock.calls).toEqual([['window:42:0'], ['C:\\Windows']])
+    expect(capture.arm.mock.calls).toEqual([[notes]])
     await ask('mcp:countdown-hide')
     expect(countdown.hide).toHaveBeenCalledOnce()
+  })
+
+  it('arms only what the page’s last listing has, so a window gone since isn’t armed', async () => {
+    await ask('mcp:list-sources')
+    capture.listSources.mockResolvedValueOnce([])
+    expect(await ask('mcp:list-sources')).toEqual([])
+    expect(await ask('mcp:prepare-capture', notes.id)).toBe(false)
+    expect(capture.arm).not.toHaveBeenCalled()
   })
 
   it('shows the countdown it’s asked for', async () => {

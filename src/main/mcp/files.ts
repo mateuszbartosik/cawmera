@@ -1,4 +1,4 @@
-import { lstat, readFile, stat, writeFile } from 'node:fs/promises'
+import { lstat, open, readFile, rm, stat, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import type { Outcome, OutputTarget } from '../../shared/mcp'
 import { isUncOrDevicePath, localFile, localFolder } from '../renderer-paths'
@@ -139,11 +139,20 @@ function errorReason(error: unknown): string {
 }
 
 async function writeIfAbsent(path: string, bytes: Uint8Array): Promise<'written' | 'exists' | Error> {
+  let file: FileHandle
   try {
-    await writeFile(path, bytes, { flag: 'wx' })
-    return 'written'
+    file = await open(path, 'wx')
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'EEXIST' ? 'exists' : (error as Error)
+  }
+  try {
+    await file.writeFile(bytes)
+    await file.close()
+    return 'written'
+  } catch (error) {
+    await file.close().catch(() => {})
+    await rm(path, { force: true, maxRetries: 3 }).catch(() => {})
+    return error as Error
   }
 }
 
@@ -158,4 +167,30 @@ export async function writeNewFile(output: { path: string; numbered: boolean }, 
     if (result !== 'exists') return refuse(`Couldn’t write ${path}: ${errorReason(result)}`)
   }
   return refuse(output.numbered ? `Couldn’t find a free name for ${output.path}: -2 to -${HIGHEST_NUMBER} are all taken.` : alreadyExists(output.path))
+}
+
+export interface FileWriter {
+  write(output: { path: string; numbered: boolean }, bytes: Uint8Array): Promise<Outcome<string>>
+  finishWriting(): Promise<void>
+}
+
+export function createFileWriter(): FileWriter {
+  const unfinished = new Set<Promise<Outcome<string>>>()
+  let finishing = false
+  return {
+    async write(output, bytes) {
+      if (finishing) return refuse(`Cawmera is quitting, so it didn’t write ${output.path}.`)
+      const writing = writeNewFile(output, bytes)
+      unfinished.add(writing)
+      try {
+        return await writing
+      } finally {
+        unfinished.delete(writing)
+      }
+    },
+    async finishWriting() {
+      finishing = true
+      await Promise.allSettled(unfinished)
+    }
+  }
 }

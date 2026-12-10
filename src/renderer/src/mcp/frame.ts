@@ -1,6 +1,7 @@
 import type { McpHost, OutputTarget, ToolResult } from '@shared/mcp'
 import { FORMAT_LABEL, snapDensity, type Density, type ExportFormat } from '../app/doc'
 import { DEFAULT_HOUSE_STYLE, houseStyleFromJson, type HouseStyle } from '../app/house-style'
+import { sizeInHeader } from '../app/image-header'
 import { MAX_SOURCE_PIXELS } from '../app/limits'
 import { blobBytes } from '../platform/bridge'
 import { renderImage } from '../render/compose'
@@ -19,10 +20,10 @@ export interface FramedImage {
   preview: string
 }
 
-export function checkPixels(picture: ImageBitmap, label: string): void {
-  if (picture.width * picture.height <= MAX_SOURCE_PIXELS) return
+export function checkPixels(size: Size, label: string): void {
+  if (size.width * size.height <= MAX_SOURCE_PIXELS) return
   throw new ToolError(
-    `${label} is ${picture.width} × ${picture.height} pixels, over Cawmera’s limit of ${MAX_SOURCE_PIXELS / 1_000_000} megapixels.`
+    `${label} is ${size.width} × ${size.height} pixels, over Cawmera’s limit of ${MAX_SOURCE_PIXELS / 1_000_000} megapixels.`
   )
 }
 
@@ -108,11 +109,16 @@ export function framedResult(framed: FramedImage, originalPath?: string): ToolRe
   return { content: [{ type: 'text', text }, { type: 'image', data: preview, mimeType: 'image/jpeg' }] }
 }
 
+const unreadable = (path: string) => new ToolError(`${path} couldn’t be read as an image.`)
+
 async function decodeImage(path: string, bytes: Uint8Array): Promise<ImageBitmap> {
+  const size = sizeInHeader(bytes)
+  if (!size) throw unreadable(path)
+  checkPixels(size, path)
   try {
     return await createImageBitmap(new Blob([bytes as Uint8Array<ArrayBuffer>]))
   } catch {
-    throw new ToolError(`${path} couldn’t be read as an image.`)
+    throw unreadable(path)
   }
 }
 

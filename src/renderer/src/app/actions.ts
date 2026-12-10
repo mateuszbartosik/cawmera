@@ -16,11 +16,12 @@ import {
   type Fill,
   type Spotlight
 } from './doc'
-import { readBackdrop } from './backdrop'
+import { declaredSize, readBackdrop } from './backdrop'
 import { countDown } from './countdown'
 import { toastExportFailed, toastSaved } from './save-toast'
 import { evenSize } from './size'
 import { DEFAULT_HOUSE_STYLE, houseStyleFromJson, houseStyleImported, serializeHouseStyle } from './house-style'
+import { sizeInHeader } from './image-header'
 import { shuffledLook } from './shuffle'
 import {
   activeShotName,
@@ -55,6 +56,7 @@ import { samePieces } from '../recording/pieces'
 import type { RecordingDoc } from '../recording/settings'
 import { wholeTake } from '../recording/timemap'
 import {
+  blobBytes,
   bridge,
   copyPng as copyPngToClipboard,
   displayDensity,
@@ -73,10 +75,14 @@ const IMAGE_TYPES = 'image/png,image/jpeg,image/webp,image/gif,image/bmp'
 // Loading a screenshot. An empty active shot is filled; otherwise the image gets a new shot at the
 // end of the row, so nothing already framed is ever replaced.
 
+const isTooLarge = ({ width, height }: Size) => width * height > MAX_SOURCE_PIXELS
+const toastTooLarge = () => toast.error('That image is too large', { description: 'Use a screenshot under 60 megapixels.' })
+const toastUnreadable = (name: string) => toast.error(`Could not read ${name}`)
+
 export async function loadBitmap(bitmap: ImageBitmap, meta: { name: string; origin: SourceEntry['origin']; density?: Density }) {
-  if (bitmap.width * bitmap.height > MAX_SOURCE_PIXELS) {
+  if (isTooLarge(bitmap)) {
     bitmap.close()
-    toast.error('That image is too large', { description: 'Use a screenshot under 60 megapixels.' })
+    toastTooLarge()
     return
   }
   const entry: SourceEntry = {
@@ -123,9 +129,18 @@ export async function loadBlob(blob: Blob, name: string, origin: SourceEntry['or
     return
   }
   try {
+    const declared = sizeInHeader(await blobBytes(blob)) ?? (await declaredSize(blob))
+    if (!declared) {
+      toastUnreadable(name)
+      return
+    }
+    if (isTooLarge(declared)) {
+      toastTooLarge()
+      return
+    }
     await loadBitmap(await createImageBitmap(blob), { name, origin })
   } catch {
-    toast.error(`Could not read ${name}`)
+    toastUnreadable(name)
   }
 }
 

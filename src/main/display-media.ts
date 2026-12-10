@@ -1,20 +1,30 @@
 import { desktopCapturer } from 'electron'
 
-export function handleDisplayMediaRequests(target: Electron.Session): (sourceId: unknown) => boolean {
-  let armedSourceId: string | null = null
+export interface DisplayMediaArming {
+  armById(sourceId: unknown): boolean
+  armListed(source: Electron.Video): void
+}
+
+export function handleDisplayMediaRequests(target: Electron.Session): DisplayMediaArming {
+  let findArmed: (() => Promise<Electron.Video | undefined>) | null = null
   target.setDisplayMediaRequestHandler(
     async (_request, callback) => {
-      const id = armedSourceId
-      armedSourceId = null
-      const source = id ? await findArmedSource(id) : undefined
+      const find = findArmed
+      findArmed = null
+      const source = find ? await find() : undefined
       callback(source ? { video: source } : null)
     },
     { useSystemPicker: false }
   )
-  return (sourceId) => {
-    if (typeof sourceId !== 'string' || !/^(screen|window):/.test(sourceId)) return false
-    armedSourceId = sourceId
-    return true
+  return {
+    armById: (sourceId) => {
+      if (typeof sourceId !== 'string' || !/^(screen|window):/.test(sourceId)) return false
+      findArmed = () => findArmedSource(sourceId)
+      return true
+    },
+    armListed: ({ id, name }) => {
+      findArmed = async () => ({ id, name })
+    }
   }
 }
 
