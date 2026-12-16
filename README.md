@@ -25,6 +25,7 @@ Every image and video gets the same background and shows the UI at the same scal
 - **One look for a product.** Background, light, frame and shadow come from a house style that a team shares as a single file.
 - **Recordings too.** Record a window or a screen and get an MP4 in the same frame. Cawmera zooms in on your clicks and redraws the cursor smoothly. On the timeline you can trim, cut, speed up and blur.
 - **Any size.** 1600 × 1000 by default, Article (OG) for link previews, presets for slides and social posts, or your own width and height.
+- **For AI agents too.** As an MCP server, Cawmera lets an agent like Claude Code capture a window or frame an image in the same style. See [Use from an AI agent](#use-from-an-ai-agent).
 - **Private.** Screenshots and recordings stay on your computer, and Cawmera makes no network requests. It never persists them unless you save a draft.
 
 ## Download
@@ -73,6 +74,36 @@ A draft is a `.cawmera` file that keeps your shots and recordings with their edi
 
 The background, light, frame and scale come from a house style, and so does the background image that **Fill: Image** uses. Open it with `Ctrl+Alt+H`, adjust it, give it a name and **Export style**. Others load the `.json` with **Import style**, or by dropping it onto Cawmera.
 
+## Use from an AI agent
+
+Cawmera is also an MCP server, so an agent can take and frame screenshots for you. The agent's app starts `Cawmera.exe --mcp` from the unzipped folder and talks to it over stdio. Apart from the countdown before a capture, it shows nothing on screen. It opens no port and leaves an open Cawmera alone.
+
+For Claude Code:
+
+```powershell
+claude mcp add --scope user cawmera -- "C:\path\to\Cawmera\Cawmera.exe" --mcp
+```
+
+Other apps take the same command in their MCP settings, often like this:
+
+```json
+{
+  "mcpServers": {
+    "cawmera": { "command": "C:\\path\\to\\Cawmera\\Cawmera.exe", "args": ["--mcp"] }
+  }
+}
+```
+
+It has three tools:
+
+- **list_capture_sources** lists the windows and screens Cawmera can capture, by name, without thumbnails.
+- **capture_screenshot** captures a window or screen and frames it. Cawmera's countdown always shows on screen first, and its **Cancel** button stops the capture.
+- **frame_image** frames a PNG, JPEG, WebP, GIF or BMP the agent already has.
+
+Both framing tools take the app's settings: a size or preset, UI zoom, crop, edge, light direction, and a house style `.json`. They write a lossless WebP or a PNG and return a small preview. A capture goes to your Pictures folder and a framed image next to the original, unless the agent names a path. Neither ever overwrites a file.
+
+Previews and window names go to the agent and its model. Cawmera itself still makes no network requests. The tools don't record, and they can't capture minimized windows.
+
 ## Shortcuts
 
 <details>
@@ -109,6 +140,7 @@ The background, light, frame and scale come from a house style, and so does the 
 npm install
 npm run dev          # run with hot reload
 npm test             # unit tests
+npm run check:mcp -- --stage all  # the MCP server end to end, after npm run build
 npm run build:recorder  # the recording helper, Windows only
 npm run dist:win     # Windows .exe and zip in release/
 npm run build:web    # the same UI as a single HTML file
